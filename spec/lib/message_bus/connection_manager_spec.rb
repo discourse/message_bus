@@ -55,6 +55,23 @@ describe MessageBus::ConnectionManager do
     @client.cleanup_timer.cancelled.must_equal true
   end
 
+  it "does not remove a client that replaced the one being removed" do
+    replaced = @client
+    current = MessageBus::Client.new(client_id: "xyz", user_id: 1, site_id: 10, seq: 1)
+    resp = FakeAsync.new
+    current.async_response = resp
+    current.subscribe('test', -1)
+    @manager.add_client(current)
+
+    @manager.remove_client(replaced)
+
+    @manager.lookup_client("xyz").must_equal current
+    m = MessageBus::Message.new(1, 1, "test", "data")
+    m.site_id = 10
+    @manager.notify_clients(m)
+    resp.sent.wont_be_nil
+  end
+
   it "should be able to lookup an identical client" do
     @manager.lookup_client(@client.client_id).must_equal @client
   end

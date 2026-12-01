@@ -178,6 +178,19 @@ describe MessageBus::Client do
       log[0].data.must_equal 'world'
     end
 
+    it "does not push a message already in its backlog" do
+      @client.subscribe('/hello', nil)
+      @bus.publish '/hello', 'world'
+      delivered = @client.backlog.first
+
+      @client.use_chunked = true
+      r, w = IO.pipe
+      @client.io = w
+      @client.headers = {}
+      @client << delivered
+      r.read_nonblock(8000, exception: false).must_equal :wait_readable
+    end
+
     describe '#allowed?' do
       it "allows only client_id in list if message contains client_ids" do
         @message = MessageBus::Message.new(1, 2, '/test', 'hello')

@@ -99,6 +99,38 @@ describe MessageBus::Rack::Middleware do
       t.join
     end
 
+    it "delivers a message published while the poll is being registered" do
+      bus = @bus
+      manager = @message_bus_middleware.instance_variable_get(:@connection_manager)
+      notified = false
+      manager.define_singleton_method(:notify_clients) do |msg|
+        super(msg)
+        notified = true
+      end
+      manager.define_singleton_method(:add_client) do |client|
+        bus.publish "/foo", "racing"
+        wait_for(2000) { notified }
+        super(client)
+      end
+
+      post "/message-bus/ABC", '/foo' => nil
+
+      last_response.ok?.must_equal true
+      JSON.parse(last_response.body).map { |m| m["data"] }.must_equal ["racing"]
+    end
+
+    it "responds right away to a poll superseded by a newer one" do
+      manager = @message_bus_middleware.instance_variable_get(:@connection_manager)
+      newer = MessageBus::Client.new(client_id: "ABC", seq: 2, message_bus: @bus)
+      manager.add_client(newer)
+
+      post "/message-bus/ABC", '/foo' => nil, '__seq' => 1
+
+      last_response.ok?.must_equal true
+      JSON.parse(last_response.body).must_equal []
+      manager.lookup_client("ABC").must_equal newer
+    end
+
     it "should timeout within its allotted slot" do
       begin
         @bus.long_polling_interval = 10

@@ -49,12 +49,13 @@ class MessageBus::ConnectionManager
 
   # Keeps track of a client with an active connection
   # @param [MessageBus::Client] client the client to track
-  # @return [void]
+  # @return [Boolean] false if a newer poll from the same client is tracked instead
   def add_client(client)
     synchronize do
       existing = @clients[client.client_id]
       if existing && existing.seq > client.seq
         client.close
+        false
       else
         if existing
           remove_client(existing)
@@ -66,6 +67,7 @@ class MessageBus::ConnectionManager
         client.subscriptions.each do |k, _v|
           subscribe_client(client, k)
         end
+        true
       end
     end
   end
@@ -75,14 +77,18 @@ class MessageBus::ConnectionManager
   # @return [void]
   def remove_client(c)
     synchronize do
-      @clients.delete c.client_id
-      site_subs = @subscriptions[c.site_id]
-      if site_subs
-        site_subs.delete_if do |_k, set|
-          set.delete c.client_id
-          set.empty?
+      # A replaced client (e.g. an older poll's cleanup timer) must not
+      # unregister the poll that superseded it under the same client_id.
+      if @clients[c.client_id].equal?(c)
+        @clients.delete c.client_id
+        site_subs = @subscriptions[c.site_id]
+        if site_subs
+          site_subs.delete_if do |_k, set|
+            set.delete c.client_id
+            set.empty?
+          end
+          @subscriptions.delete(c.site_id) if site_subs.empty?
         end
-        @subscriptions.delete(c.site_id) if site_subs.empty?
       end
       if c.cleanup_timer
         # concurrency may cause this to fail

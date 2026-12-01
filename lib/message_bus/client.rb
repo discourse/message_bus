@@ -119,6 +119,12 @@ class MessageBus::Client
   # @param [MessageBus::Message, nil] msg the message to deliver
   # @return [void]
   def <<(msg)
+    if (position = @subscriptions[msg.channel])
+      return if msg.message_id <= position
+
+      @subscriptions[msg.channel] = msg.message_id
+    end
+
     json = messages_to_json([msg])
     if use_chunked
       write_chunk json
@@ -195,6 +201,8 @@ class MessageBus::Client
       end
 
       messages = @bus.backlog(k, last_client_id, site_id)
+      # Track the position so a live push of a message in this backlog is skipped.
+      @subscriptions[k] = messages.empty? ? last_client_id : messages.last.message_id
 
       messages.each do |msg|
         if allowed?(msg)
