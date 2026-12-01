@@ -137,55 +137,49 @@ class MessageBus::Rack::Middleware
 
     client.use_chunked = allow_chunked
 
-    backlog = client.backlog
+    hijack = long_polling && env['rack.hijack'] && @bus.rack_hijack_enabled?
+    thin_async = long_polling && !hijack && env['async.callback']
 
-    if backlog.length > 0 && !allow_chunked
-      client.close
-      @bus.logger.debug "Delivering backlog #{backlog} to client #{client_id} for user #{user_id}"
-      [200, headers, [self.class.backlog_to_json(backlog)]]
-    elsif long_polling && env['rack.hijack'] && @bus.rack_hijack_enabled?
-      io = env['rack.hijack'].call
-      # TODO disable client till deliver backlog is called
-      client.io = io
-      client.headers = headers
-      client.synchronize do
-        client.deliver_backlog(backlog)
-        add_client_with_timeout(client)
-        client.ensure_first_chunk_sent
-      end
-      [418, {}, ["I'm a teapot, undefined in spec"]]
-    elsif long_polling && env['async.callback']
-      response = nil
-      # load extension if needed
-      begin
-        response = Thin::AsyncResponse.new(env)
-      rescue NameError
-        require 'message_bus/rack/thin_ext'
-        response = Thin::AsyncResponse.new(env)
-      end
-
-      headers.each do |k, v|
-        response.headers[k] = v
-      end
-
-      if allow_chunked
-        response.headers["x-content-type-options"] = "nosniff"
-        response.headers["transfer-encoding"] = "chunked"
-        response.headers["content-type"] = "text/plain; charset=utf-8"
-      end
-
-      response.status = 200
-      client.async_response = response
-      client.synchronize do
-        add_client_with_timeout(client)
-        client.deliver_backlog(backlog)
-        client.ensure_first_chunk_sent
-      end
-
-      throw :async
-    else
-      [200, headers, [self.class.backlog_to_json(backlog)]]
+    if !hijack && !thin_async
+      return [200, headers, [self.class.backlog_to_json(client.backlog)]]
     end
+
+    backlog = nil
+    respond_now = false
+    client.synchronize do
+      # Registering before reading the backlog means a concurrent publish is
+      # either in this backlog or pushed to the client once the lock is released.
+      registered = add_client_with_timeout(client)
+      backlog = registered ? client.backlog : []
+
+      # A superseded poll is answered right away, as it is not registered to
+      # receive anything.
+      if !registered || (backlog.length > 0 && !allow_chunked)
+        respond_now = true
+        next
+      end
+
+      if hijack
+        client.io = env['rack.hijack'].call
+        client.headers = headers
+      else
+        client.async_response = thin_async_response(env, headers, allow_chunked)
+      end
+      client.deliver_backlog(backlog)
+      client.ensure_first_chunk_sent
+    end
+
+    if respond_now
+      # Outside the client lock: notify_clients holds the manager lock while
+      # waiting on client locks.
+      @connection_manager.remove_client(client)
+      @bus.logger.debug "Delivering backlog #{backlog} to client #{client_id} for user #{user_id}"
+      return [200, headers, [self.class.backlog_to_json(backlog)]]
+    end
+
+    throw :async if thin_async
+
+    [418, {}, ["I'm a teapot, undefined in spec"]]
   rescue => e
     if @bus.on_middleware_error && result = @bus.on_middleware_error.call(env, e)
       result
@@ -211,7 +205,7 @@ class MessageBus::Rack::Middleware
   end
 
   def add_client_with_timeout(client)
-    @connection_manager.add_client(client)
+    return false if !@connection_manager.add_client(client)
 
     client.cleanup_timer = @bus.timer.queue(@bus.long_polling_interval.to_f / 1000) {
       begin
@@ -221,6 +215,31 @@ class MessageBus::Rack::Middleware
         @bus.logger.warn "Failed to clean up client properly: #{$!} #{$!.backtrace}"
       end
     }
+
+    true
+  end
+
+  def thin_async_response(env, headers, allow_chunked)
+    # load extension if needed
+    begin
+      response = Thin::AsyncResponse.new(env)
+    rescue NameError
+      require 'message_bus/rack/thin_ext'
+      response = Thin::AsyncResponse.new(env)
+    end
+
+    headers.each do |k, v|
+      response.headers[k] = v
+    end
+
+    if allow_chunked
+      response.headers["x-content-type-options"] = "nosniff"
+      response.headers["transfer-encoding"] = "chunked"
+      response.headers["content-type"] = "text/plain; charset=utf-8"
+    end
+
+    response.status = 200
+    response
   end
 
   def start_listener
