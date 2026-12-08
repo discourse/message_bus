@@ -176,6 +176,23 @@ module MessageBus
         raise ConcreteClassMustImplementError
       end
 
+      # Terminates only this process's global subscription without affecting
+      # other processes sharing the backend.
+      def local_unsubscribe
+        global_unsubscribe
+      end
+
+      # Clears any local stop flag before starting a new global subscription.
+      def prepare_subscribe
+      end
+
+      # Returns the latest global message ID stored in the backend.
+      #
+      # @return [Integer]
+      def current_global_id
+        raise ConcreteClassMustImplementError
+      end
+
       # Asks the subscriber to drop its connection and re-establish it, so a
       # wedged connection (a half-open socket, for example) recovers without a
       # process restart. The backend's rescue/retry around {#global_subscribe}

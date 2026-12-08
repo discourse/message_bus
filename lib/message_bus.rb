@@ -41,6 +41,7 @@ module MessageBus::Implementation
     @off = false
     @off_disable_publish = false
     @destroyed = false
+    @paused = false
     @timer_thread = nil
     @subscriber_thread = nil
   end
@@ -556,12 +557,65 @@ module MessageBus::Implementation
   #   triggered by a forking webserver. Performs whatever the backend requires
   #   and ensures the server is listening for publications and running
   #   scheduled tasks.
+  # @param [Integer, nil] last_id optional global ID cursor to replay messages
+  #   from when re-subscribing (for example, the value returned by
+  #   {#pause_subscriber} before forking).
   # @return [void]
-  def after_fork
+  def after_fork(last_id: nil)
+    @mutex = Synchronizer.new
+    @paused = false
+    @subscriber_thread = nil
     backend_instance.after_fork
-    ensure_subscriber_thread
+    ensure_subscriber_thread(last_id: last_id)
     # will ensure timer is running
     timer.queue {}
+  end
+
+  # Stops this process's subscriber thread locally without unsubscribing
+  #   other processes sharing the backend. Returns the replay cursor (last
+  #   processed global ID, or the backend's current global ID) so a caller can
+  #   resume in the parent with {#resume_subscriber} or in a forked child with
+  #   {#after_fork} without missing messages.
+  #
+  # @param [Numeric, nil] timeout maximum seconds to wait for the subscriber
+  #   thread to exit; nil waits indefinitely.
+  # @return [Integer, nil] the replay cursor, or nil if the subscriber thread
+  #   did not exit within timeout.
+  def pause_subscriber(timeout: 5)
+    thread = nil
+    @mutex.synchronize do
+      return @global_id || backend_instance.current_global_id if @destroyed
+
+      @paused = true
+      thread = @subscriber_thread
+    end
+
+    if thread&.alive?
+      backend_instance.local_unsubscribe
+      joined = timeout ? thread.join(timeout) : thread.join
+      unless joined
+        @mutex.synchronize { @paused = false }
+        backend_instance.prepare_subscribe
+        ensure_subscriber_thread(last_id: @global_id) unless thread.alive?
+        return nil
+      end
+    end
+
+    @mutex.synchronize do
+      @subscriber_thread = nil if @subscriber_thread.equal?(thread)
+    end
+
+    @global_id || backend_instance.current_global_id
+  end
+
+  # Resumes this process's subscriber thread after {#pause_subscriber}.
+  #
+  # @param [Integer, nil] last_id optional global ID cursor to replay messages
+  #   from; defaults to the last global ID processed before pausing.
+  # @return [void]
+  def resume_subscriber(last_id: nil)
+    @mutex.synchronize { @paused = false }
+    ensure_subscriber_thread(last_id: last_id || @global_id)
   end
 
   # @return [Boolean] whether or not the server is actively listening for
@@ -572,6 +626,7 @@ module MessageBus::Implementation
 
   # (see MessageBus::Backend::Base#reset!)
   def reset!
+    @global_id = nil
     backend_instance.reset! if backend_instance
   end
 
@@ -719,12 +774,13 @@ module MessageBus::Implementation
     end
   end
 
-  def ensure_subscriber_thread
+  def ensure_subscriber_thread(last_id: nil)
     @mutex.synchronize do
-      return if @destroyed
+      return if @destroyed || @paused
       next if @subscriber_thread&.alive?
 
-      @subscriber_thread = new_subscriber_thread
+      backend_instance.prepare_subscribe
+      @subscriber_thread = new_subscriber_thread(last_id: last_id)
     end
 
     attempts = 100
@@ -736,10 +792,10 @@ module MessageBus::Implementation
 
   MIN_KEEPALIVE = 20
 
-  def new_subscriber_thread
+  def new_subscriber_thread(last_id: nil)
     thread = Thread.new do
       begin
-        global_subscribe_thread unless @destroyed
+        global_subscribe_thread(last_id: last_id) unless @destroyed
       rescue => e
         logger.warn "Unexpected error in subscriber thread #{e}"
       end
@@ -778,10 +834,10 @@ module MessageBus::Implementation
     thread
   end
 
-  def global_subscribe_thread
+  def global_subscribe_thread(last_id: nil)
     # pretend we just got a message
     @last_message = Time.now
-    backend_instance.global_subscribe do |msg|
+    backend_instance.global_subscribe(last_id) do |msg|
       begin
         @last_message = Time.now
         decode_message!(msg)

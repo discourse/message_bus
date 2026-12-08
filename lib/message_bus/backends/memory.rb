@@ -209,6 +209,7 @@ module MessageBus
       # No-op; this backend doesn't support forking.
       # @see Base#after_fork
       def after_fork
+        @subscribed = false
         nil
       end
 
@@ -298,6 +299,17 @@ module MessageBus
       def global_unsubscribe
         client.unsubscribe
         @subscribed = false
+      end
+
+      # (see Base#local_unsubscribe)
+      def local_unsubscribe
+        client.unsubscribe
+        @subscribed = false
+      end
+
+      # (see Base#current_global_id)
+      def current_global_id
+        client.max_id
       end
 
       # (see Base#global_subscribe)

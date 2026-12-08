@@ -93,12 +93,14 @@ module MessageBus
         end
 
         def after_fork
-          sync do
-            @pid = Process.pid
-            INHERITED_CONNECTIONS.concat(@available)
-            @available.clear
-            @listening_on.clear
-          end
+          @mutex = Mutex.new
+          @pid = Process.pid
+          INHERITED_CONNECTIONS.concat(@available)
+          @available.clear
+          @listening_on.clear
+          @subscribe_connection = nil
+          @reconnect_requested = false
+          @subscribed = false
         end
 
         # Dangerous, drops the message_bus table containing the backlog if it exists.
@@ -316,7 +318,10 @@ module MessageBus
       # Reconnects to Postgres; used after a process fork, typically triggered by a forking webserver
       # @see Base#after_fork
       def after_fork
-        client.after_fork
+        @subscribed = false
+        @stopping = false
+        @mutex = Mutex.new
+        @client&.after_fork
       end
 
       # (see Base#reset!)
@@ -409,6 +414,23 @@ module MessageBus
         @subscribed = false
       end
 
+      # (see Base#local_unsubscribe)
+      def local_unsubscribe
+        @stopping = true
+        @subscribed = false
+        client.unsubscribe
+      end
+
+      # (see Base#prepare_subscribe)
+      def prepare_subscribe
+        @stopping = false
+      end
+
+      # (see Base#current_global_id)
+      def current_global_id
+        client.max_id
+      end
+
       # (see Base#request_reconnect)
       #
       # Flags the subscriber thread instead of closing its connection: a
@@ -426,6 +448,8 @@ module MessageBus
         highest_id = last_id
 
         begin
+          return if @stopping
+
           # Seed a cursor if we don't already have one, so that a reconnect
           # (triggered by ReconnectRequested below) always has a replay
           # point and never treats "no explicit last_id" as "never replay".
@@ -467,6 +491,8 @@ module MessageBus
           end
         rescue => error
           @subscribed = false
+          return if @stopping
+
           @config[:logger].warn "#{error} subscribe failed, reconnecting in 1 second. Call stack\n#{error.backtrace.join("\n")}"
           sleep 1
           retry
