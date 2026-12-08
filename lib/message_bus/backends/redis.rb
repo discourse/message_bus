@@ -57,11 +57,9 @@ module MessageBus
         @max_in_memory_publish_backlog = 1000
         @in_memory_backlog = []
         @lock = Mutex.new
-        @subscriber_mutex = Mutex.new
         @flush_backlog_thread = nil
         @pub_redis = nil
         @subscribed = false
-        @stopping = false
         @subscriber_connection = nil
         # after 7 days inactive backlogs will be removed
         @max_backlog_age = 604_800
@@ -74,10 +72,8 @@ module MessageBus
         @subscriber_connection&.disconnect!
         @subscriber_connection = nil
         @subscribed = false
-        @stopping = false
         @flush_backlog_thread = nil
         @lock = Mutex.new
-        @subscriber_mutex = Mutex.new
       end
 
       # (see Base#reset!)
@@ -278,27 +274,6 @@ LUA
         end
       end
 
-      # (see Base#local_unsubscribe)
-      def local_unsubscribe
-        conn = nil
-        @subscriber_mutex.synchronize do
-          @stopping = true
-          @subscribed = false
-          conn = @subscriber_connection
-        end
-        conn&.disconnect!
-      end
-
-      # (see Base#prepare_subscribe)
-      def prepare_subscribe
-        @subscriber_mutex.synchronize { @stopping = false }
-      end
-
-      # (see Base#current_global_id)
-      def current_global_id
-        pub_redis.get(global_id_key).to_i
-      end
-
       # (see Base#global_subscribe)
       def global_subscribe(last_id = nil, &blk)
         raise ArgumentError unless block_given?
@@ -319,12 +294,7 @@ LUA
           end
 
         begin
-          global_redis = nil
-          @subscriber_mutex.synchronize do
-            return if @stopping
-
-            global_redis = @subscriber_connection = new_redis_connection
-          end
+          global_redis = @subscriber_connection = new_redis_connection
 
           # Seed a cursor if we don't already have one, so that a reconnect
           # (triggered by request_reconnect below) always has a replay point
@@ -332,8 +302,6 @@ LUA
           highest_id ||= current_global_id
 
           clear_backlog.call(&blk)
-
-          return if @subscriber_mutex.synchronize { @stopping }
 
           global_redis.subscribe(redis_channel_name) do |on|
             on.subscribe do
@@ -367,18 +335,13 @@ LUA
           end
         rescue => error
           @subscribed = false
-          return if @subscriber_mutex.synchronize { @stopping }
-
           @logger.warn "#{error} subscribe failed, reconnecting in 1 second. Call stack #{error.backtrace.join("\n")}"
           sleep 1
           global_redis&.disconnect!
           retry
         ensure
-          @subscriber_mutex.synchronize do
-            @subscriber_connection = nil if @subscriber_connection.equal?(global_redis)
-            @subscribed = false
-          end
           global_redis&.disconnect!
+          @subscriber_connection = nil
         end
       end
 
@@ -421,6 +384,10 @@ LUA
 
       def global_backlog_key
         "__mb_global_backlog_n"
+      end
+
+      def current_global_id
+        pub_redis.get(global_id_key).to_i
       end
 
       def process_global_backlog(highest_id, raise_error)

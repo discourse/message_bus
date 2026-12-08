@@ -301,17 +301,6 @@ module MessageBus
         @subscribed = false
       end
 
-      # (see Base#local_unsubscribe)
-      def local_unsubscribe
-        client.unsubscribe
-        @subscribed = false
-      end
-
-      # (see Base#current_global_id)
-      def current_global_id
-        client.max_id
-      end
-
       # (see Base#global_subscribe)
       def global_subscribe(last_id = nil)
         raise ArgumentError unless block_given?
