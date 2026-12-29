@@ -101,6 +101,22 @@ module MessageBus::Implementation
     @config[:max_active_clients] || 1000
   end
 
+  def max_poll_entries=(val)
+    configure(max_poll_entries: val)
+  end
+
+  def max_poll_entries
+    @config[:max_poll_entries] || 3000
+  end
+
+  def max_poll_body_bytes=(val)
+    configure(max_poll_body_bytes: val)
+  end
+
+  def max_poll_body_bytes
+    @config[:max_poll_body_bytes] || 128 * 1024
+  end
+
   # @return [Boolean] whether or not Rack Hijack is enabled. If not explicitly
   #   set, will default to true, unless we're on Passenger without the ability
   #   to set the advertised_concurrency_level to 0.
