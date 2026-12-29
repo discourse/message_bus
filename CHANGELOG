@@ -1,3 +1,10 @@
+29-12-2026
+
+- Version 5.1.1
+
+  - FIX: Let proxies buffer complete responses, and complete chunked polls that start with a backlog over 64 KB, so a slow client does not hold a web worker
+  - FIX: Disconnect clients that read too slowly to accept a live message instead of delaying delivery to every other client
+
 19-11-2026
 
 - Version 5.1.0

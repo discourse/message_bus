@@ -194,6 +194,10 @@ location /message-bus/ {
 
 **NOTE**: do not set proxy_buffering off globally, it may have unintended consequences.
 
+MessageBus sends `X-Accel-Buffering: yes` with complete responses, including any backlog over 64 KB, so NGINX still buffers those and a slow client does not hold a web worker. Proxies that ignore this header do not provide this protection.
+
+A client that reads too slowly to keep up with live messages is disconnected. It receives the messages it missed from the backlog on its next poll.
+
 In order to disable chunked encoding for a specific client in Javascript:
 
 ```javascript

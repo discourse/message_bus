@@ -76,7 +76,7 @@ class MessageBus::Client
   def deliver_backlog(backlog)
     if backlog.length > 0
       if use_chunked
-        write_chunk(messages_to_json(backlog))
+        write_chunk(messages_to_json(backlog), wait: true)
       else
         write_and_close messages_to_json(backlog)
       end
@@ -252,7 +252,7 @@ class MessageBus::Client
     end
   end
 
-  def write_chunk(data)
+  def write_chunk(data, wait: false)
     @bus.logger.debug "Delivering messages #{data} to client #{client_id} for user #{user_id} (chunked)"
     if @io && !@wrote_headers
       write_headers
@@ -277,8 +277,16 @@ class MessageBus::Client
       @async_response << postfix
       @async_response << NEWLINE
     elsif @io
-      @io.write(chunk_length.to_s(16) << NEWLINE << data << postfix << NEWLINE)
+      chunk = chunk_length.to_s(16) << NEWLINE << data << postfix << NEWLINE
+      wait ? @io.write(chunk) : write_or_disconnect(chunk)
     end
+  end
+
+  def write_or_disconnect(data)
+    return if @io.write_nonblock(data, exception: false) == data.bytesize
+
+    @io.close
+    @io = nil
   end
 
   def write_and_close(data)
@@ -289,7 +297,7 @@ class MessageBus::Client
       @io.write(data.bytes.to_a.length)
       @io.write(NEWLINE)
       @io.write(NEWLINE)
-      @io.write(data)
+      @io.write_nonblock(data, exception: false)
       @io.close
       @io = nil
     else
@@ -305,7 +313,7 @@ class MessageBus::Client
     if use_chunked
       write_chunk("[]")
       if @io
-        @io.write("0\r\n\r\n")
+        @io.write_nonblock("0\r\n\r\n", exception: false)
         @io.close
         @io = nil
       end
