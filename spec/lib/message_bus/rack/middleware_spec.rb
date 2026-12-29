@@ -128,6 +128,41 @@ describe MessageBus::Rack::Middleware do
     end
 
     include LongPolling
+
+    describe "with chunked encoding" do
+      before do
+        @async_middleware.allow_chunked
+        @bus.long_polling_interval = 10
+      end
+
+      def poll
+        post "/message-bus/ABC", { '/foo' => 0 }, 'HTTP_VERSION' => 'HTTP/1.1'
+      end
+
+      def chunks
+        last_response.body.split("\r\n|\r\n").map { |chunk| JSON.parse(chunk) }
+      end
+
+      it "streams a small backlog without proxy buffering" do
+        @bus.publish("/foo", "small")
+
+        poll
+
+        chunks.first.map { |message| message["data"] }.must_equal ["small"]
+        last_response.headers.key?("x-accel-buffering").must_equal false
+      end
+
+      it "completes the response with proxy buffering for a large backlog" do
+        data = Array.new(10) { |index| index.to_s * 7_000 }
+        data.each { |message| @bus.publish("/foo", message) }
+
+        poll
+
+        chunks.map { |messages| messages.map { |message| message["data"] } }.must_equal [data]
+        last_response.headers["content-type"].must_equal "text/plain; charset=utf-8"
+        last_response.headers["x-accel-buffering"].must_equal "yes"
+      end
+    end
   end
 
   describe "start listener" do
@@ -161,6 +196,12 @@ describe MessageBus::Rack::Middleware do
            '/bar' => nil
 
       last_response.headers["FOO"].must_equal "BAR"
+    end
+
+    it "allows proxies to buffer the response" do
+      post "/message-bus/ABCD", '/foo' => nil
+
+      last_response.headers["x-accel-buffering"].must_equal "yes"
     end
 
     it "should respond with a 200 to a subscribe" do

@@ -9,6 +9,9 @@ module MessageBus::Rack; end
 # delivers existing messages from the backlog and informs a
 # `MessageBus::ConnectionManager` of a connection which is remaining open.
 class MessageBus::Rack::Middleware
+  MAX_STREAMED_BACKLOG_BYTES = 64 * 1024
+  private_constant :MAX_STREAMED_BACKLOG_BYTES
+
   # @param [Array<MessageBus::Message>] backlog a list of messages for delivery
   # @return [JSON] a JSON representation of the backlog, compliant with the
   #   subscriber API specification
@@ -86,6 +89,7 @@ class MessageBus::Rack::Middleware
     headers["content-type"] = "application/json; charset=utf-8"
     headers["pragma"] = "no-cache"
     headers["expires"] = "0"
+    headers["x-accel-buffering"] = "yes"
 
     if @bus.extra_response_headers_lookup
       @bus.extra_response_headers_lookup.call(env).each do |k, v|
@@ -138,12 +142,18 @@ class MessageBus::Rack::Middleware
     client.use_chunked = allow_chunked
 
     backlog = client.backlog
+    hijack = long_polling && env['rack.hijack'] && @bus.rack_hijack_enabled?
 
     if backlog.length > 0 && !allow_chunked
       client.close
       @bus.logger.debug "Delivering backlog #{backlog} to client #{client_id} for user #{user_id}"
       [200, headers, [self.class.backlog_to_json(backlog)]]
-    elsif long_polling && env['rack.hijack'] && @bus.rack_hijack_enabled?
+    elsif hijack && (json = self.class.backlog_to_json(backlog)).bytesize > MAX_STREAMED_BACKLOG_BYTES
+      headers["content-type"] = "text/plain; charset=utf-8"
+      headers["x-content-type-options"] = "nosniff"
+      [200, headers, [json, "\r\n|\r\n"]]
+    elsif hijack
+      headers.delete("x-accel-buffering") if allow_chunked
       io = env['rack.hijack'].call
       # TODO disable client till deliver backlog is called
       client.io = io
@@ -169,6 +179,7 @@ class MessageBus::Rack::Middleware
       end
 
       if allow_chunked
+        response.headers.delete("x-accel-buffering")
         response.headers["x-content-type-options"] = "nosniff"
         response.headers["transfer-encoding"] = "chunked"
         response.headers["content-type"] = "text/plain; charset=utf-8"

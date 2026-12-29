@@ -101,6 +101,45 @@ describe MessageBus::Client do
       chunk2.length.must_equal 0
     end
 
+    describe "when the client stops reading" do
+      before do
+        @client.headers = {}
+        @client.use_chunked = true
+        @reader, @client.io = UNIXSocket.pair
+        @client.ensure_first_chunk_sent
+      end
+
+      after do
+        @reader.close
+      end
+
+      it "disconnects instead of waiting to deliver a message" do
+        Timeout.timeout(5) do
+          @client << MessageBus::Message.new(1, 1, '/test', 'a' * 10_000_000)
+        end
+
+        @client.closed?.must_equal true
+      end
+
+      it "disconnects instead of waiting to deliver a message without chunked encoding" do
+        @client.use_chunked = false
+
+        Timeout.timeout(5) do
+          @client << MessageBus::Message.new(1, 1, '/test', 'a' * 10_000_000)
+        end
+
+        @client.closed?.must_equal true
+      end
+
+      it "closes without waiting" do
+        nil until @client.io.write_nonblock('a' * 1000, exception: false) == :wait_writable
+
+        Timeout.timeout(5) { @client.close }
+
+        @client.closed?.must_equal true
+      end
+    end
+
     it "does not raise an error when trying to write a message to a closed client using chunked encoding" do
       @client.use_chunked = true
       assert(@client.closed?)
