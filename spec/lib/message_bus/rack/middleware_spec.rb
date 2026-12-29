@@ -374,6 +374,209 @@ describe MessageBus::Rack::Middleware do
       JSON.parse(last_response.body).first["data"].must_equal('json' => true)
     end
 
+    describe "poll limits" do
+      let(:json) { JSON.generate("/foo" => -1, "/bar" => -1, "__seq" => 1) }
+      let(:form) { "/foo=-1&/bar=-1&__seq=1" }
+
+      def post_json(body, env = {})
+        post("/message-bus/1234", body, { "CONTENT_TYPE" => "application/json" }.merge(env))
+      end
+
+      def post_form(body, env = {})
+        post("/message-bus/1234", body, env)
+      end
+
+      def polled_channels
+        JSON.parse(last_response.body).first["data"].keys
+      end
+
+      it "accepts a JSON poll at both limits" do
+        @bus.max_poll_entries = 3
+        @bus.max_poll_body_bytes = json.bytesize
+
+        post_json(json)
+
+        polled_channels.must_equal ["/foo", "/bar"]
+      end
+
+      it "accepts a form poll at both limits" do
+        @bus.max_poll_entries = 3
+        @bus.max_poll_body_bytes = form.bytesize
+
+        post_form(form)
+
+        polled_channels.must_equal ["/foo", "/bar"]
+      end
+
+      it "rejects polls with too many entries" do
+        @bus.max_poll_entries = 2
+
+        post_json(json)
+        last_response.status.must_equal 400
+
+        post_form(form)
+        last_response.status.must_equal 400
+      end
+
+      it "rejects a form poll with more entries than Rack parses" do
+        post_form((1..5000).map { |i| "/#{i}=" }.join("&"))
+        last_response.status.must_equal 400
+      end
+
+      it "rejects polls with a body that is too large" do
+        @bus.max_poll_body_bytes = form.bytesize - 1
+
+        post_json(json)
+        last_response.status.must_equal 400
+
+        post_form(form)
+        last_response.status.must_equal 400
+      end
+
+      it "stops reading a body of undeclared length at the limit" do
+        @bus.max_poll_body_bytes = 10
+        input = StringIO.new("/foo=" + "1" * 100)
+
+        post_form(nil, "CONTENT_LENGTH" => nil, "rack.input" => input)
+
+        last_response.status.must_equal 400
+        input.pos.must_equal 11
+      end
+
+      it "rejects JSON that is not an object" do
+        post_json(JSON.generate(["/foo", "/foo"]))
+        last_response.status.must_equal 400
+      end
+
+      it "accepts a JSON body that arrives in several reads" do
+        input = Struct.new(:io) do
+          def read(length, buffer = +"")
+            io.read([length, 5].min, buffer)
+          end
+
+          def rewind
+            io.rewind
+          end
+        end
+        body = JSON.generate("/föö" => -1)
+
+        post_json(nil, "CONTENT_LENGTH" => nil, "rack.input" => input.new(StringIO.new(body)))
+
+        polled_channels.must_equal ["/föö"]
+      end
+
+      it "accepts JSON with non ASCII channels when the default encoding is not UTF-8" do
+        default_external = Encoding.default_external
+        Encoding.default_external = Encoding::US_ASCII
+
+        post_json(JSON.generate("/föö" => -1))
+
+        polled_channels.must_equal ["/föö"]
+      ensure
+        Encoding.default_external = default_external
+      end
+
+      it "labels the rejection as plain text" do
+        @bus.max_poll_entries = 0
+        post_form(form)
+        last_response.headers["content-type"].must_equal "text/plain"
+      end
+
+      it "leaves the parsed form available to outer middleware" do
+        post_form(form)
+        Rack::Request.new(last_request.env).POST.must_equal("/foo" => "-1", "/bar" => "-1", "__seq" => "1")
+      end
+
+      it "leaves uploaded files available for cleanup by outer middleware" do
+        @bus.max_poll_entries = 0
+        file = Rack::Test::UploadedFile.new(StringIO.new("data"), "text/plain", original_filename: "file")
+
+        post("/message-bus/1234", "/foo" => file)
+
+        last_request.env["rack.tempfiles"].length.must_equal 1
+      end
+
+      describe "when an earlier middleware has read the body" do
+        let(:extra_middleware) do
+          Struct.new(:app) do
+            def call(env)
+              env["rack.input"].read
+              app.call(env)
+            end
+          end
+        end
+
+        it "accepts the poll on Rack 2" do
+          @message_bus_middleware = @async_middleware.app.app
+          skip "Rack 3 does not require a rewindable body" unless Rack.release.start_with?("2.")
+
+          post_form(form)
+
+          polled_channels.must_equal ["/foo", "/bar"]
+        end
+      end
+
+      describe "when an earlier middleware has parsed the form and replaced the body" do
+        let(:extra_middleware) do
+          Struct.new(:app) do
+            def call(env)
+              Rack::Request.new(env).POST
+              env["rack.input"] = StringIO.new("/new=-1")
+              env["CONTENT_LENGTH"] = "7"
+              app.call(env)
+            end
+          end
+        end
+
+        it "uses the new body before Rack 3.2" do
+          @message_bus_middleware = @async_middleware.app.app
+          skip "Rack 3.2 keeps the first form" if Gem::Version.new(Rack.release) >= Gem::Version.new("3.2")
+
+          @bus.max_poll_body_bytes = 7
+
+          post_form("/original=-1")
+
+          polled_channels.must_equal ["/new"]
+        end
+      end
+
+      describe "when an earlier middleware has parsed the form" do
+        let(:extra_middleware) do
+          Struct.new(:app) do
+            def call(env)
+              Rack::Request.new(env).POST
+              app.call(env)
+            end
+          end
+        end
+
+        before { @message_bus_middleware = @async_middleware.app.app }
+
+        it "accepts the poll" do
+          post_form(form)
+
+          polled_channels.must_equal ["/foo", "/bar"]
+        end
+
+        it "rejects a multipart poll with a body that is too large" do
+          body = "--b\r\ncontent-disposition: form-data; name=\"/foo\"\r\n\r\n-1\r\n--b--\r\n"
+          @bus.max_poll_body_bytes = body.bytesize - 1
+
+          post("/message-bus/1234", body, "CONTENT_TYPE" => "multipart/form-data; boundary=b")
+
+          last_response.status.must_equal 400
+        end
+
+        it "rejects a poll with a body that is too large when its length is not declared" do
+          @bus.max_poll_body_bytes = form.bytesize - 1
+
+          post_form(nil, "CONTENT_LENGTH" => nil, "rack.input" => StringIO.new(form))
+
+          last_response.status.must_equal 400
+        end
+      end
+    end
+
     it "should tell Rack to skip committing the session" do
       post "/message-bus/1234", {}, { "rack.session.options" => {} }
       last_request.env["rack.session.options"][:skip].must_equal true
@@ -441,6 +644,17 @@ describe MessageBus::Rack::Middleware do
 
         parsed = JSON.parse(last_response.body)
         parsed.first['data'].must_equal 'testfoo'
+      end
+
+      it "does not apply the poll limits to channels from the environment" do
+        @message_bus_middleware = @async_middleware.app.app
+        @bus.max_poll_entries = 0
+        @bus.max_poll_body_bytes = 0
+        @bus.publish("/foo", "testfoo")
+
+        post "/message-bus/ABCD", '/bar' => 0
+
+        JSON.parse(last_response.body).first['data'].must_equal 'testfoo'
       end
     end
   end

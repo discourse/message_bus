@@ -651,6 +651,8 @@ Content-Length: 37
 {"/foo/bar":3,"/doo/dah":0,"__seq":7}
 ```
 
+A poll receives a `400` response if it has more than 3,000 entries or a body larger than 128 KB. Change these limits with `MessageBus.max_poll_entries` and `MessageBus.max_poll_body_bytes`.
+
 If there are messages more recent than the client-specified IDs in any of the requested channels, those messages will be immediately delivered to the client. If the server is configured for long-polling, the client has not requested to disable it (by specifying the `dlp=t` query parameter), and no new messages are available, the connection will remain open for the configured long-polling interval (25 seconds by default); if a message becomes available in that time, it will be delivered, else the connection will close. If chunked encoding is enabled, message delivery will not automatically end the connection, and messages will be continuously delivered during the life of the connection, separated by `"\r\n|\r\n"`.
 
 The format for delivered messages is a JSON array of message objects like so:

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'json'
+require 'stringio'
 
 # our little message bus, accepts long polling and polling
 module MessageBus::Rack; end
@@ -115,9 +116,11 @@ class MessageBus::Rack::Middleware
         client.subscribe(k, v)
       end
     else
-      request = Rack::Request.new(env)
-      is_json = request.content_type && request.content_type.include?('application/json')
-      data = is_json ? JSON.parse(request.body.read) : request.POST
+      data = poll_data(Rack::Request.new(env))
+      if !data.is_a?(Hash) || data.size > @bus.max_poll_entries
+        return [400, headers.merge("content-type" => "text/plain"), ["Invalid poll"]]
+      end
+
       data.each do |k, v|
         if k == "__seq"
           client.seq = v.to_i
@@ -192,6 +195,29 @@ class MessageBus::Rack::Middleware
     else
       raise
     end
+  end
+
+  def poll_data(request)
+    max_bytes = @bus.max_poll_body_bytes
+    return if request.content_length.to_i > max_bytes
+
+    is_json = request.content_type&.include?('application/json')
+    parsed_input = request.env.fetch(Rack::RACK_REQUEST_FORM_INPUT, request.body)
+    if !is_json && request.get_header(Rack::RACK_REQUEST_FORM_HASH) && parsed_input.equal?(request.body)
+      return if request.get_header(Rack::RACK_REQUEST_FORM_VARS).to_s.bytesize > max_bytes
+      return request.POST
+    end
+
+    request.body&.rewind if Rack.release.start_with?("2.")
+    body = StringIO.new("".b)
+    return if request.body && IO.copy_stream(request.body, body, max_bytes + 1) > max_bytes
+    return JSON.parse(body.string) if is_json
+
+    body.rewind
+    request.set_header(Rack::RACK_INPUT, body)
+    request.POST
+  rescue RangeError
+    nil
   end
 
   def close_db_connection!
