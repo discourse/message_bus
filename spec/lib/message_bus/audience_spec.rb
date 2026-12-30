@@ -66,6 +66,14 @@ describe MessageBus::Audience do
     MessageBus::Audience.load(JSON.parse(audience.rule.to_json)).must_equal audience
   end
 
+  it "can be read back from JSON when it combines many audiences" do
+    %i[and or].each do |operator|
+      audience = (1..100).map { |id| MessageBus.audience(:group, id) }.reduce(operator)
+
+      MessageBus::Audience.load(JSON.parse(JSON.dump(audience.rule))).must_equal audience
+    end
+  end
+
   it "includes nobody when the stored rule is missing or unknown" do
     [nil, {}, [], { "all" => [] }, { "roles" => [1] }].each do |rule|
       MessageBus::Audience.load(rule).include?(user: 1, group: [1], client: "1").must_equal false

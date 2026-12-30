@@ -63,7 +63,10 @@ class MessageBus::Audience
   private
 
   def combine(operator, other)
-    self.class.load(operator => [rule, other.rule])
+    rules = [rule, other.rule].flat_map do |nested|
+      nested.is_a?(Hash) && nested[operator]&.any? ? nested[operator] : [nested]
+    end
+    self.class.load(operator => rules)
   end
 
   def match?(rule, audience_ids)
