@@ -315,8 +315,8 @@ describe MessageBus do
       readers.and(:group, 2)
     end
 
-    def client(**identity)
-      MessageBus::Client.new(client_id: "abc", identity:, message_bus: @bus)
+    def client(**audience_ids)
+      MessageBus::Client.new(client_id: "abc", audience_ids:, message_bus: @bus)
     end
 
     it "delivers only to the clients it includes" do

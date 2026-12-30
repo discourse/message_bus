@@ -181,7 +181,7 @@ describe MessageBus::Client do
     describe '#allowed?' do
       it "matches the message's audience against the client's ID, user and groups" do
         @client.client_id = "2"
-        @client.identity = { user: 4, group: [10] }
+        @client.audience_ids = { user: 4, group: [10] }
         message = MessageBus::Message.new(1, 2, '/test', 'hello')
 
         [MessageBus.audience(:client, "2"), MessageBus.audience(:user, 4), MessageBus.audience(:group, 10)].each do |audience|

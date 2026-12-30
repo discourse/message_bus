@@ -108,6 +108,16 @@ MessageBus.publish "/channel", "hello", to: readers.and(editors)
 
 An empty list of IDs matches nobody and `nil` raises an `ArgumentError`. A client chooses its own client ID, so combine it with an ID from your application when the message is private.
 
+Name the group that may receive a message instead of looking up its members. MessageBus compares each client's own IDs with the audience, so the message stays small however many members the group has:
+
+```ruby
+# Looks up and sends every ID
+MessageBus.publish "/channel", "hello", to: MessageBus.audience(:account, any_of: ids_with_both_roles)
+
+# Needs no lookup
+MessageBus.publish "/channel", "hello", to: MessageBus.audience(:role, 2).and(:role, 42)
+```
+
 An audience also answers whether someone is included, so an application can apply one rule to both its requests and its messages.
 
 ```ruby

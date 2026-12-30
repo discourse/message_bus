@@ -48,8 +48,8 @@ class MessageBus::Audience
     combine("any", self.class.build(...))
   end
 
-  def include?(**identity)
-    match?(rule, identity)
+  def include?(**audience_ids)
+    match?(rule, audience_ids)
   end
 
   def types
@@ -66,7 +66,7 @@ class MessageBus::Audience
     self.class.load(operator => [rule, other.rule])
   end
 
-  def match?(rule, identity)
+  def match?(rule, audience_ids)
     return false if !rule.is_a?(Hash)
 
     operator, value = rule.first
@@ -75,12 +75,12 @@ class MessageBus::Audience
       true
     when "in"
       type, ids = value
-      own = identity[type.to_sym]
+      own = audience_ids[type.to_sym]
       own.is_a?(Array) ? ids.intersect?(own) : !own.nil? && ids.include?(own)
     when "all"
-      value.any? && value.all? { |nested| match?(nested, identity) }
+      value.any? && value.all? { |nested| match?(nested, audience_ids) }
     when "any"
-      value.any? { |nested| match?(nested, identity) }
+      value.any? { |nested| match?(nested, audience_ids) }
     else
       false
     end

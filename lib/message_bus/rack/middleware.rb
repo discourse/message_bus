@@ -97,14 +97,14 @@ class MessageBus::Rack::Middleware
       return [200, headers, ["OK"]]
     end
 
-    identity = @bus.client_identity(env)
+    audience_ids = @bus.audience_ids(env)
     site_id = @bus.site_id_lookup.call(env) if @bus.site_id_lookup
 
     # close db connection as early as possible
     close_db_connection!
 
     client = MessageBus::Client.new(message_bus: @bus, client_id: client_id,
-                                    identity: identity, site_id: site_id)
+                                    audience_ids: audience_ids, site_id: site_id)
 
     if channels = env['message_bus.channels']
       if seq = env['message_bus.seq']

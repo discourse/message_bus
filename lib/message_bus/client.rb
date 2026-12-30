@@ -6,7 +6,7 @@ class MessageBus::Client
   # @return [String] the unique ID provided by the client
   attr_accessor :client_id
   # @return [Hash<Symbol => String,Integer,Array>] the IDs given to the client by the application
-  attr_accessor :identity
+  attr_accessor :audience_ids
   # @return [Time] the time at which the client connected
   attr_accessor :connect_time
   # @return [String] the site ID the client was authenticated for; used for hosting multiple
@@ -27,14 +27,14 @@ class MessageBus::Client
 
   # @param [Hash] opts
   # @option opts [String] :client_id the unique ID provided by the client
-  # @option opts [Hash<Symbol => String,Integer,Array>] :identity (`{}`) the IDs given to the client by the application
+  # @option opts [Hash<Symbol => String,Integer,Array>] :audience_ids (`{}`) the IDs given to the client by the application
   # @option opts [String] :site_id (`nil`) the site ID the client was authenticated for; used for hosting multiple
   #   applications or instances of an application against a single message_bus
   # @option opts [#to_i] :seq (`0`) the connection sequence number the client provided when connecting
   # @option opts [MessageBus::Instance] :message_bus (`MessageBus`) a specific instance of message_bus
   def initialize(opts)
     self.client_id = opts[:client_id]
-    self.identity = opts[:identity] || {}
+    self.audience_ids = opts[:audience_ids] || {}
     self.site_id = opts[:site_id]
     self.seq = opts[:seq].to_i
     self.connect_time = Time.now
@@ -127,7 +127,7 @@ class MessageBus::Client
   # @return [Boolean] whether or not the client has permission to receive the
   #   passed message
   def allowed?(msg)
-    return false if !msg.audience.include?(**identity, client: client_id)
+    return false if !msg.audience.include?(**audience_ids, client: client_id)
 
     filters_allowed = true
 

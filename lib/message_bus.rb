@@ -220,7 +220,7 @@ module MessageBus::Implementation
   end
 
   # @private
-  def client_identity(env)
+  def audience_ids(env)
     audience_lookups.transform_values { |lookup| lookup.call(env) }
   end
 

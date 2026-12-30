@@ -310,14 +310,14 @@ describe MessageBus::Rack::Middleware do
     end
 
     it "should filter by the IDs from define_audience" do
-      identity = {}
-      @bus.define_audience(:account) { |_env| identity[:account] }
-      @bus.define_audience(:role) { |_env| identity[:role] }
+      audience_ids = {}
+      @bus.define_audience(:account) { |_env| audience_ids[:account] }
+      @bus.define_audience(:role) { |_env| audience_ids[:role] }
       id = @bus.publish("/foo", "account", to: MessageBus.audience(:account, 1))
       @bus.publish("/foo", "role", to: MessageBus.audience(:role, any_of: [3, 4]))
 
       received = lambda do |ids|
-        identity = ids
+        audience_ids = ids
         post "/message-bus/ABCD", '/foo' => id - 1
         JSON.parse(last_response.body).select { |m| m["channel"] == "/foo" }.map { |m| m["data"] }
       end

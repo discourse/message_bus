@@ -40,7 +40,7 @@ describe MessageBus::ConnectionManager do
   before do
     @bus = MessageBus
     @manager = MessageBus::ConnectionManager.new(@bus)
-    @client = MessageBus::Client.new(client_id: "xyz", identity: { user: 1 }, site_id: 10)
+    @client = MessageBus::Client.new(client_id: "xyz", audience_ids: { user: 1 }, site_id: 10)
     @resp = FakeAsync.new
     @client.async_response = @resp
     @client.subscribe('test', -1)
@@ -95,11 +95,11 @@ describe MessageBus::ConnectionManager do
   end
 
   it "should prune empty channel and site_id entries from subscriptions after removing clients" do
-    client1 = MessageBus::Client.new(client_id: "abc", identity: { user: 1 }, site_id: 20)
+    client1 = MessageBus::Client.new(client_id: "abc", audience_ids: { user: 1 }, site_id: 20)
     client1.subscribe('test', -1)
     @manager.add_client(client1)
 
-    client2 = MessageBus::Client.new(client_id: "def", identity: { user: 2 }, site_id: 20)
+    client2 = MessageBus::Client.new(client_id: "def", audience_ids: { user: 2 }, site_id: 20)
     client2.subscribe('test', -1)
     @manager.add_client(client2)
 
