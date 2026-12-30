@@ -307,6 +307,12 @@ describe MessageBus do
         @bus.publish("/global/test", "test", to: MessageBus.audience(:user, 1))
       end
     end
+
+    it "accepts client IDs, which are not specific to a site" do
+      @bus.publish("/global/test", "test", to: MessageBus.audience(:client, "abc"))
+
+      @bus.last_message("/global/test").audience.must_equal MessageBus.audience(:client, "abc")
+    end
   end
 
   describe "publishing to an audience" do
@@ -348,6 +354,11 @@ describe MessageBus do
       %i[user client everyone server_only].each do |type|
         assert_raises(ArgumentError) { @bus.define_audience(type) { nil } }
       end
+    end
+
+    it "rejects a definition that could not be used" do
+      assert_raises(ArgumentError) { @bus.define_audience("team") { nil } }
+      assert_raises(ArgumentError) { @bus.define_audience(:team) }
     end
 
     it "delivers messages for the server only to subscribers and not to clients" do

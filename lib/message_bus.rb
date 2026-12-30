@@ -206,6 +206,7 @@ module MessageBus::Implementation
   # @yieldreturn [optional, String, Integer, Array<String,Integer>] the subscriber's own ID or IDs
   # @return [void]
   def define_audience(type, &blk)
+    raise ArgumentError, "define_audience requires a Symbol and a block" if !type.is_a?(Symbol) || !blk
     raise ArgumentError, "audience #{type.inspect} is already defined" if (audience_lookups.keys + RESERVED_AUDIENCE_TYPES).include?(type)
 
     configure(audiences: audience_lookups.merge(type => blk))
@@ -333,7 +334,7 @@ module MessageBus::Implementation
   # @return [Integer] the channel-specific ID the message was given
   #
   # @raise [MessageBus::BusDestroyed] if the bus is destroyed
-  # @raise [MessageBus::InvalidMessage] if attempting to put permission restrictions on a globally-published message
+  # @raise [MessageBus::InvalidMessage] if a globally-published message is restricted by a type given to {#define_audience}
   # @raise [ArgumentError] if `to` is not an audience or uses a type not given to {#define_audience}
   def publish(channel, data, to:, site_id: nil, max_backlog_age: nil, max_backlog_size: nil, queue_in_memory: true)
     to = audience(to)
@@ -344,9 +345,7 @@ module MessageBus::Implementation
               "define_audience has #{audience_lookups.keys.map(&:inspect).join(", ")}"
     end
 
-    if global?(channel) && to != audience(:everyone) && to != audience(:server_only)
-      raise ::MessageBus::InvalidMessage
-    end
+    raise ::MessageBus::InvalidMessage if global?(channel) && (to.types - [:client]).any?
 
     return if @off_disable_publish
 

@@ -87,6 +87,8 @@ class MessageBus::Audience
   end
 
   def types_in(rule)
+    return [] if !rule.is_a?(Hash)
+
     operator, value = rule.first
     case operator
     when "in"

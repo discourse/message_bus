@@ -73,8 +73,8 @@ class MessageBus::Rack::Middleware
 
     # special debug/test route
     if @bus.allow_broadcast? && env['PATH_INFO'] == @broadcast_route
-      parsed = Rack::Request.new(env)
-      @bus.publish parsed["channel"], parsed["data"]
+      params = Rack::Request.new(env).params
+      @bus.publish params["channel"], params["data"], to: :everyone
       return [200, { "content-type" => "text/html" }, ["sent"]]
     end
 

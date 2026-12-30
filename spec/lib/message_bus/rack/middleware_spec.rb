@@ -61,6 +61,14 @@ describe MessageBus::Rack::Middleware do
       last_response.ok?.must_equal true
     end
 
+    it "publishes to everyone from the broadcast route" do
+      @bus.allow_broadcast = true
+
+      post "/message-bus/broadcast", channel: "/foo", data: "hello"
+
+      @bus.last_message("/foo").audience.must_equal @bus.audience(:everyone)
+    end
+
     it "should respond with a 404 if the client_id is missing" do
       post "/message-bus/?dlp=t", '/foo1' => 0
       last_response.not_found?.must_equal true

@@ -71,4 +71,8 @@ describe MessageBus::Audience do
       MessageBus::Audience.load(rule).include?(user: 1, group: [1], client: "1").must_equal false
     end
   end
+
+  it "has no types when it was loaded from a message of an older version" do
+    MessageBus::Audience.load(nil).types.must_equal []
+  end
 end
