@@ -18,12 +18,12 @@ MessageBus.subscribe "/presence" do |msg|
   end
 end
 
-MessageBus.user_id_lookup do |env|
+MessageBus.define_audience(:name) do |env|
   MessageBus.logger = env['rack.logger']
   name = env["HTTP_X_NAME"]
   if name
     unless $online[name]
-      MessageBus.publish "/presence", enter: name
+      MessageBus.publish "/presence", { enter: name }, to: :everyone
     end
     $online[name] = Time.now
   end
@@ -34,7 +34,7 @@ def expire_old_sessions
   $online.each do |name, time|
     if (Time.now - (5 * 60)) > time
       puts "forcing leave for #{name} session timed out"
-      MessageBus.publish "/presence", leave: name
+      MessageBus.publish "/presence", { leave: name }, to: :everyone
     end
   end
 rescue => e
@@ -60,18 +60,18 @@ class Chat < Sinatra::Base
       name = "#{params["name"]}#{i}"
       i += 1
     end
-    MessageBus.publish '/presence', enter: name
+    MessageBus.publish '/presence', { enter: name }, to: :everyone
     { users: $online.keys, name: name }.to_json
   end
 
   post '/leave' do
     # puts "Got leave for #{params["name"]}"
-    MessageBus.publish '/presence', leave: params["name"]
+    MessageBus.publish '/presence', { leave: params["name"] }, to: :everyone
   end
 
   post '/message' do
     msg = { data: params["data"][0..500], name: params["name"][0..100] }
-    MessageBus.publish '/message', msg
+    MessageBus.publish '/message', msg, to: :everyone
 
     "OK"
   end

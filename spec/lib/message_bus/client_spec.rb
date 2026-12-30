@@ -111,7 +111,7 @@ describe MessageBus::Client do
       @client.site_id = "test"
 
       @client.subscribe('/hello', nil)
-      @bus.publish '/hello', 'world'
+      @bus.publish '/hello', 'world', to: :everyone
       log = @client.backlog
       log.length.must_equal 0
     end
@@ -120,14 +120,14 @@ describe MessageBus::Client do
       @client.site_id = "test"
 
       @client.subscribe('/hello', -1)
-      @bus.publish '/hello', 'world'
+      @bus.publish '/hello', 'world', to: :everyone
       log = @client.backlog
       log[0].data.must_equal("/hello" => 0)
     end
 
     it "allows negative subscribes to look behind" do
-      @bus.publish '/hello', 'world'
-      @bus.publish '/hello', 'sam'
+      @bus.publish '/hello', 'world', to: :everyone
+      @bus.publish '/hello', 'sam', to: :everyone
 
       @client.subscribe('/hello', -2)
 
@@ -151,7 +151,7 @@ describe MessageBus::Client do
 
       clients.each { |client| client.subscribe(channel, nil) }
 
-      @bus.publish(channel, "world", client_ids: ['abc'])
+      @bus.publish(channel, "world", to: MessageBus.audience(:client, 'abc'))
 
       log = @client.backlog
       log.length.must_equal 1
@@ -171,7 +171,7 @@ describe MessageBus::Client do
 
     it "should provide backlog for subscribed channel" do
       @client.subscribe('/hello', nil)
-      @bus.publish '/hello', 'world'
+      @bus.publish '/hello', 'world', to: :everyone
       log = @client.backlog
       log.length.must_equal 1
       log[0].channel.must_equal '/hello'
@@ -179,184 +179,19 @@ describe MessageBus::Client do
     end
 
     describe '#allowed?' do
-      it "allows only client_id in list if message contains client_ids" do
-        @message = MessageBus::Message.new(1, 2, '/test', 'hello')
-        @message.client_ids = ["1", "2"]
+      it "matches the message's audience against the client's ID, user and groups" do
         @client.client_id = "2"
-        @client.allowed?(@message).must_equal true
+        @client.audience_ids = { user: 4, group: [10] }
+        message = MessageBus::Message.new(1, 2, '/test', 'hello')
 
-        @client.client_id = "3"
-        @client.allowed?(@message).must_equal false
-
-        @message.client_ids = []
-
-        @client.client_id = "3"
-        @client.allowed?(@message).must_equal true
-
-        @message.client_ids = nil
-
-        @client.client_id = "3"
-        @client.allowed?(@message).must_equal true
-      end
-
-      describe 'targeted at user' do
-        before do
-          @message = MessageBus::Message.new(1, 2, '/test', 'hello')
-          @message.user_ids = [1, 2, 3]
+        [MessageBus.audience(:client, "2"), MessageBus.audience(:user, 4), MessageBus.audience(:group, 10)].each do |audience|
+          message.audience = audience
+          @client.allowed?(message).must_equal true
         end
 
-        it "allows client with user_id that is included in message's user_ids" do
-          @client.user_id = 1
-          @client.allowed?(@message).must_equal(true)
-        end
-
-        it "denies client with user_id that is not included in message's user_ids" do
-          @client.user_id = 4
-          @client.allowed?(@message).must_equal(false)
-        end
-
-        it "denies client with nil user_id" do
-          @client.user_id = nil
-
-          @client.allowed?(@message).must_equal(false)
-        end
-
-        it "allows client if message's user_ids is not set" do
-          @message.user_ids = nil
-          @client.user_id = 4
-          @client.allowed?(@message).must_equal(true)
-        end
-
-        it "allows client if message's user_ids is empty" do
-          @message.user_ids = []
-          @client.user_id = 4
-          @client.allowed?(@message).must_equal(true)
-        end
-
-        it "allows client with client_id that is included in message's client_ids" do
-          @message.client_ids = ["1", "2"]
-          @client.client_id = "1"
-          @client.user_id = 1
-
-          @client.allowed?(@message).must_equal(true)
-        end
-
-        it "denies client with client_id that is not included in message's client_ids" do
-          @message.client_ids = ["1", "2"]
-          @client.client_id = "3"
-          @client.user_id = 1
-
-          @client.allowed?(@message).must_equal(false)
-        end
-      end
-
-      describe "targeted at group" do
-        before do
-          @message = MessageBus::Message.new(1, 2, '/test', 'hello')
-          @message.group_ids = [1, 2, 3]
-        end
-
-        it "denies client that are not members of group" do
-          @client.group_ids = [77, 0, 10]
-          @client.allowed?(@message).must_equal false
-        end
-
-        it 'denies client with nil group_ids' do
-          @client.group_ids = nil
-          @client.allowed?(@message).must_equal false
-        end
-
-        it "allows client that are members of group" do
-          @client.group_ids = [1, 2, 3]
-          @client.allowed?(@message).must_equal true
-        end
-
-        it "allows any client if message's group_ids is not set" do
-          @message.group_ids = nil
-          @client.group_ids = [77, 0, 10]
-          @client.allowed?(@message).must_equal true
-        end
-
-        it "allows any client if message's group_ids is empty" do
-          @message.group_ids = []
-          @client.group_ids = [77, 0, 10]
-          @client.allowed?(@message).must_equal true
-        end
-
-        it "allows client with client_id that is included in message's client_ids" do
-          @message.client_ids = ["1", "2"]
-          @client.client_id = "1"
-          @client.group_ids = [1]
-
-          @client.allowed?(@message).must_equal(true)
-        end
-
-        it "denies client with client_id that is not included in message's client_ids" do
-          @message.client_ids = ["1", "2"]
-          @client.client_id = "3"
-          @client.group_ids = [1]
-
-          @client.allowed?(@message).must_equal(false)
-        end
-      end
-
-      describe 'targeted at group and user' do
-        before do
-          @message = MessageBus::Message.new(1, 2, '/test', 'hello')
-          @message.group_ids = [1, 2, 3]
-          @message.user_ids = [4, 5, 6]
-        end
-
-        it "allows client with user_id that is included in message's user_ids" do
-          @client.user_id = 4
-          @client.allowed?(@message).must_equal(true)
-        end
-
-        it "denies client with user_id that is not included in message's user_ids" do
-          @client.user_id = 1
-          @client.allowed?(@message).must_equal(false)
-        end
-
-        it "allows client with group_ids that is included in message's group_ids" do
-          @client.group_ids = [1, 0, 3]
-          @client.allowed?(@message).must_equal(true)
-        end
-
-        it "denies client with group_ids that is not included in message's group_ids" do
-          @client.group_ids = [8, 9, 10]
-          @client.allowed?(@message).must_equal(false)
-        end
-
-        it "allows client with allowed client_id and user_id" do
-          @message.client_ids = ["1", "2"]
-          @client.user_id = 4
-          @client.client_id = "2"
-
-          @client.allowed?(@message).must_equal(true)
-        end
-
-        it "denies client with allowed client_id but disallowed user_id" do
-          @message.client_ids = ["1", "2"]
-          @client.user_id = 99
-          @client.client_id = "2"
-
-          @client.allowed?(@message).must_equal(false)
-        end
-
-        it "allows client with allowed client_id and group_id" do
-          @message.client_ids = ["1", "2"]
-          @client.group_ids = [1]
-          @client.client_id = "2"
-
-          @client.allowed?(@message).must_equal(true)
-        end
-
-        it "denies client with allowed client_id but disallowed group_id" do
-          @message.client_ids = ["1", "2"]
-          @client.group_ids = [99]
-          @client.client_id = "2"
-
-          @client.allowed?(@message).must_equal(false)
+        [MessageBus.audience(:client, "3"), MessageBus.audience(:user, 5), MessageBus.audience(:group, 11)].each do |audience|
+          message.audience = audience
+          @client.allowed?(message).must_equal false
         end
       end
 
@@ -364,6 +199,7 @@ describe MessageBus::Client do
 
         it 'filters messages correctly' do
           message = MessageBus::Message.new(1, 2, '/test/5', 'hello')
+          message.audience = MessageBus.audience(:everyone)
           @client.allowed?(message).must_equal(true)
 
           @bus.register_client_message_filter('/test') do |m|
@@ -378,6 +214,7 @@ describe MessageBus::Client do
           bob_message = MessageBus::Message.new(1, 2, '/test/5', 'bob')
           fred_message = MessageBus::Message.new(1, 2, '/test/5', 'fred')
           random_message = MessageBus::Message.new(1, 2, '/test/77', 'random')
+          [bob_message, fred_message, random_message].each { |m| m.audience = MessageBus.audience(:everyone) }
 
           @bus.register_client_message_filter('/test') do |message|
             message.data == 'bob' || message.data == 'fred'

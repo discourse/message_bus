@@ -10,6 +10,8 @@ describe MessageBus do
       "magic"
     end
     @bus.configure(test_config_for_backend(CURRENT_BACKEND))
+    @bus.define_audience(:user) { |_env| nil }
+    @bus.define_audience(:group) { |_env| nil }
   end
 
   after do
@@ -43,7 +45,7 @@ describe MessageBus do
   end
 
   it "can subscribe from a point in time" do
-    @bus.publish("/minion", "banana")
+    @bus.publish("/minion", "banana", to: :everyone)
 
     data1 = []
     data2 = []
@@ -61,8 +63,8 @@ describe MessageBus do
       data3 << msg.data
     end
 
-    @bus.publish("/minion", "bananana")
-    @bus.publish("/minion", "it's so fluffy")
+    @bus.publish("/minion", "bananana", to: :everyone)
+    @bus.publish("/minion", "it's so fluffy", to: :everyone)
 
     wait_for(2000) do
       data3.length == 3 && data2.length == 3 && data1.length == 2
@@ -73,31 +75,18 @@ describe MessageBus do
     data3.must_equal ['banana', 'bananana', "it's so fluffy"]
   end
 
-  it "can transmit client_ids" do
-    client_ids = nil
-
-    @bus.subscribe("/chuck") do |msg|
-      client_ids = msg.client_ids
-    end
-
-    @bus.publish("/chuck", { yeager: true }, client_ids: ['a', 'b'])
-    wait_for(2000) { client_ids }
-
-    client_ids.must_equal ['a', 'b']
-  end
-
   it "should recover from a reset" do
     data = nil
     @bus.subscribe("/chuck") do |msg|
       data = msg.data
     end
-    @bus.publish("/chuck", norris: true)
-    @bus.publish("/chuck", norris: true)
-    @bus.publish("/chuck", norris: true)
+    @bus.publish("/chuck", { norris: true }, to: :everyone)
+    @bus.publish("/chuck", { norris: true }, to: :everyone)
+    @bus.publish("/chuck", { norris: true }, to: :everyone)
 
     @bus.backend_instance.reset!
 
-    @bus.publish("/chuck", yeager: true)
+    @bus.publish("/chuck", { yeager: true }, to: :everyone)
 
     wait_for(2000) { data && data["yeager"] }
 
@@ -109,13 +98,13 @@ describe MessageBus do
     @bus.subscribe("/chuck") do |msg|
       data = msg.data
     end
-    @bus.publish("/chuck", norris: true)
-    @bus.publish("/chuck", norris: true)
-    @bus.publish("/chuck", norris: true)
+    @bus.publish("/chuck", { norris: true }, to: :everyone)
+    @bus.publish("/chuck", { norris: true }, to: :everyone)
+    @bus.publish("/chuck", { norris: true }, to: :everyone)
 
     @bus.backend_instance.expire_all_backlogs!
 
-    @bus.publish("/chuck", yeager: true)
+    @bus.publish("/chuck", { yeager: true }, to: :everyone)
 
     wait_for(2000) { data && data["yeager"] }
 
@@ -127,30 +116,31 @@ describe MessageBus do
     @bus.subscribe("/chuck") do |msg|
       data = msg.data
     end
-    @bus.publish("/chuck", norris: true)
+    @bus.publish("/chuck", { norris: true }, to: :everyone)
     wait_for(2000) { data }
 
     data["norris"].must_equal true
   end
 
   it "should get a message if it subscribes to it" do
-    user_ids, data, site_id, channel = nil
+    audience, data, site_id, channel = nil
 
     @bus.subscribe("/chuck") do |msg|
       data = msg.data
       site_id = msg.site_id
       channel = msg.channel
-      user_ids = msg.user_ids
+      audience = msg.audience
     end
 
-    @bus.publish("/chuck", "norris", user_ids: [1, 2, 3])
+    @bus.publish("/chuck", "norris", to: MessageBus.audience(:user, any_of: [1, 2, 3]))
 
     wait_for(2000) { data }
 
     data.must_equal 'norris'
     site_id.must_equal 'magic'
     channel.must_equal '/chuck'
-    user_ids.to_a.must_equal [1, 2, 3]
+    audience.include?(user: 3).must_equal true
+    audience.include?(user: 4).must_equal false
   end
 
   it "should get global messages if it subscribes to them" do
@@ -162,7 +152,7 @@ describe MessageBus do
       channel = msg.channel
     end
 
-    @bus.publish("/chuck", "norris")
+    @bus.publish("/chuck", "norris", to: :everyone)
 
     wait_for(2000) { data }
 
@@ -172,9 +162,9 @@ describe MessageBus do
   end
 
   it "should have the ability to grab the backlog messages in the correct order" do
-    id = @bus.publish("/chuck", "norris")
-    @bus.publish("/chuck", "foo")
-    @bus.publish("/chuck", "bar")
+    id = @bus.publish("/chuck", "norris", to: :everyone)
+    @bus.publish("/chuck", "foo", to: :everyone)
+    @bus.publish("/chuck", "bar", to: :everyone)
 
     r = @bus.backlog("/chuck", id)
 
@@ -182,16 +172,16 @@ describe MessageBus do
   end
 
   it "should correctly get full backlog of a channel" do
-    @bus.publish("/chuck", "norris")
-    @bus.publish("/chuck", "foo")
-    @bus.publish("/chuckles", "bar")
+    @bus.publish("/chuck", "norris", to: :everyone)
+    @bus.publish("/chuck", "foo", to: :everyone)
+    @bus.publish("/chuckles", "bar", to: :everyone)
 
     @bus.backlog("/chuck").map { |i| i.data }.to_a.must_equal ['norris', 'foo']
   end
 
   it "should correctly restrict the backlog size of a channel" do
-    @bus.publish("/chuck", "norris")
-    @bus.publish("/chuck", "foo", max_backlog_size: 1)
+    @bus.publish("/chuck", "norris", to: :everyone)
+    @bus.publish("/chuck", "foo", max_backlog_size: 1, to: :everyone)
 
     @bus.backlog("/chuck").map { |i| i.data }.to_a.must_equal ['foo']
   end
@@ -201,7 +191,7 @@ describe MessageBus do
 
     @bus.off?.must_equal true
 
-    @bus.publish("/chuck", "norris")
+    @bus.publish("/chuck", "norris", to: :everyone)
 
     @bus.backlog("/chuck").to_a.must_equal []
   end
@@ -217,7 +207,7 @@ describe MessageBus do
       data << msg.data
     end
 
-    @bus.publish("/chuck", "norris")
+    @bus.publish("/chuck", "norris", to: :everyone)
 
     @bus.on
 
@@ -225,7 +215,7 @@ describe MessageBus do
       data << msg.data
     end
 
-    @bus.publish("/chuck", "berry")
+    @bus.publish("/chuck", "berry", to: :everyone)
 
     wait_for(2000) { data.length > 0 }
 
@@ -249,8 +239,8 @@ describe MessageBus do
   end
 
   it "allows you to look up last_message" do
-    @bus.publish("/bob", "dylan")
-    @bus.publish("/bob", "marley")
+    @bus.publish("/bob", "dylan", to: :everyone)
+    @bus.publish("/bob", "marley", to: :everyone)
     @bus.last_message("/bob").data.must_equal "marley"
     assert_nil @bus.last_message("/nothing")
   end
@@ -265,7 +255,7 @@ describe MessageBus do
         channel = msg.channel
       end
 
-      @bus.publish("/chuck", "norris", site_id: "law-and-order")
+      @bus.publish("/chuck", "norris", site_id: "law-and-order", to: :everyone)
 
       wait_for(2000) { data }
 
@@ -284,7 +274,7 @@ describe MessageBus do
     end
 
     it "can get last_message" do
-      @bus.publish("/global/test", "test")
+      @bus.publish("/global/test", "test", to: :everyone)
       @bus.last_message("/global/test").data.must_equal "test"
     end
 
@@ -294,7 +284,7 @@ describe MessageBus do
         data = message.data
       end
 
-      @bus.publish("/global/test", "test")
+      @bus.publish("/global/test", "test", to: :everyone)
       wait_for(1000) { data }
 
       data.must_equal "test"
@@ -306,44 +296,95 @@ describe MessageBus do
         data = message.data
       end
 
-      @bus.publish("/global/test", "test")
+      @bus.publish("/global/test", "test", to: :everyone)
       wait_for(1000) { data }
 
       data.must_equal "test"
     end
 
-    it "should exception if publishing restricted messages to user" do
+    it "rejects a restricted audience" do
       assert_raises(MessageBus::InvalidMessage) do
-        @bus.publish("/global/test", "test", user_ids: [1])
+        @bus.publish("/global/test", "test", to: MessageBus.audience(:user, 1))
       end
     end
 
-    it "should exception if publishing restricted messages to group" do
-      assert_raises(MessageBus::InvalidMessage) do
-        @bus.publish("/global/test", "test", user_ids: [1])
+    it "accepts client IDs, which are not specific to a site" do
+      @bus.publish("/global/test", "test", to: MessageBus.audience(:client, "abc"))
+
+      @bus.last_message("/global/test").audience.must_equal MessageBus.audience(:client, "abc")
+    end
+  end
+
+  describe "publishing to an audience" do
+    let(:readers) { MessageBus.audience(:user, 7) }
+    let(:moderator_readers) do
+      readers.and(:group, 2)
+    end
+
+    def client(**audience_ids)
+      MessageBus::Client.new(client_id: "abc", audience_ids:, message_bus: @bus)
+    end
+
+    it "delivers only to the clients it includes" do
+      @bus.publish("/chuck", "norris", to: moderator_readers)
+      message = @bus.backlog("/chuck").first
+
+      client(user: 7, group: [2]).allowed?(message).must_equal true
+      client(user: 7, group: [3]).allowed?(message).must_equal false
+      client(user: 8, group: [2]).allowed?(message).must_equal false
+    end
+
+    it "requires an audience" do
+      assert_raises(ArgumentError) { @bus.publish("/chuck", "norris") }
+      assert_raises(ArgumentError) { @bus.publish("/chuck", status: "norris", group_ids: [2]) }
+      assert_raises(ArgumentError) { @bus.publish("/chuck", "norris", user_ids: [7]) }
+      assert_raises(ArgumentError) { @bus.publish("/chuck", "norris", to: nil) }
+      assert_raises(ArgumentError) { @bus.publish("/chuck", "norris", to: { user: 7 }) }
+    end
+
+    it "rejects an audience that the application has not defined" do
+      error = assert_raises(ArgumentError) do
+        @bus.publish("/chuck", "norris", to: readers.or(:gruop, 2))
+      end
+
+      error.message.must_equal "unknown audience :gruop, define_audience has :user, :group"
+    end
+
+    it "rejects a second or built in definition of an audience" do
+      %i[user client everyone server_only].each do |type|
+        assert_raises(ArgumentError) { @bus.define_audience(type) { nil } }
       end
     end
 
-    it "should raise if we publish to an empty group or user list" do
-      assert_raises(MessageBus::InvalidMessageTarget) do
-        @bus.publish "/foo", "bar", user_ids: []
-      end
+    it "rejects a definition that could not be used" do
+      assert_raises(ArgumentError) { @bus.define_audience("team") { nil } }
+      assert_raises(ArgumentError) { @bus.define_audience(:team) }
+    end
 
-      assert_raises(MessageBus::InvalidMessageTarget) do
-        @bus.publish "/foo", "bar", group_ids: []
-      end
+    it "delivers messages for the server only to subscribers and not to clients" do
+      data = nil
+      @bus.subscribe("/chuck") { |message| data = message.data }
+      @bus.publish("/chuck", "norris", to: :server_only)
+      wait_for(2000) { data }
 
-      assert_raises(MessageBus::InvalidMessageTarget) do
-        @bus.publish "/foo", "bar", client_ids: []
-      end
+      data.must_equal "norris"
+      client(user: 7, group: [2]).allowed?(@bus.backlog("/chuck").first).must_equal false
+    end
 
-      assert_raises(MessageBus::InvalidMessageTarget) do
-        @bus.publish "/foo", "bar", group_ids: [], user_ids: [1]
-      end
+    it "delivers messages from older versions to nobody" do
+      @bus.backend_instance.publish(
+        @bus.send(:encode_channel_name, "/chuck"),
+        @bus.transport_codec.encode({ "data" => "norris", "user_ids" => [7] })
+      )
 
-      assert_raises(MessageBus::InvalidMessageTarget) do
-        @bus.publish "/foo", "bar", group_ids: [1], user_ids: []
-      end
+      client(user: 7).allowed?(@bus.backlog("/chuck").first).must_equal false
+    end
+
+    it "stores messages so that older versions deliver them to nobody" do
+      @bus.publish("/chuck", "norris", to: MessageBus.audience(:user, 7))
+      encoded = @bus.backend_instance.backlog(@bus.send(:encode_channel_name, "/chuck")).first
+
+      @bus.transport_codec.decode(encoded.data)["group_ids"].must_equal [{}]
     end
   end
 
@@ -355,7 +396,7 @@ describe MessageBus do
       data << msg.data
     end
 
-    @bus.publish("/hello", "pre-fork")
+    @bus.publish("/hello", "pre-fork", to: :everyone)
     wait_for(2000) { data.length == 1 }
 
     if child = Process.fork
@@ -364,12 +405,12 @@ describe MessageBus do
       # Wait for fork to finish so we're asserting that we can still publish after it has
       Process.wait(child)
 
-      @bus.publish("/hello", "continuation")
+      @bus.publish("/hello", "continuation", to: :everyone)
     else
       begin
         @bus.after_fork
         GC.start
-        @bus.publish("/hello", "from-fork")
+        @bus.publish("/hello", "from-fork", to: :everyone)
       ensure
         exit!(0)
       end
@@ -377,7 +418,7 @@ describe MessageBus do
 
     wait_for(2000) { data.length == 3 }
 
-    @bus.publish("/hello", "after-fork")
+    @bus.publish("/hello", "after-fork", to: :everyone)
 
     wait_for(2000) { data.length == 4 }
 

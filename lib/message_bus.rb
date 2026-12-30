@@ -3,6 +3,7 @@
 require "monitor"
 
 require_relative "message_bus/version"
+require_relative "message_bus/audience"
 require_relative "message_bus/message"
 require_relative "message_bus/client"
 require_relative "message_bus/connection_manager"
@@ -21,7 +22,6 @@ end
 module MessageBus; end
 MessageBus::BACKENDS = {}
 class MessageBus::InvalidMessage < StandardError; end
-class MessageBus::InvalidMessageTarget < MessageBus::InvalidMessage; end
 class MessageBus::BusDestroyed < StandardError; end
 
 # The main server-side interface to a message bus for the purposes of
@@ -200,31 +200,29 @@ module MessageBus::Implementation
     @config[:site_id_lookup]
   end
 
-  # @yield [env] a routine to determine the user ID for a subscriber (authenticate)
-  # @yieldparam [optional, Rack::Request::Env] env the subscriber request environment
-  # @yieldreturn [optional, String, Integer] the user ID for the subscriber
-  # @return [void]
-  def user_id_lookup(&blk)
-    configure(user_id_lookup: blk) if blk
-    @config[:user_id_lookup]
-  end
-
-  # @yield [env] a routine to determine the group IDs for a subscriber
-  # @yieldparam [optional, Rack::Request::Env] env the subscriber request environment
-  # @yieldreturn [optional, Array<String,Integer>] the group IDs for the subscriber
-  # @return [void]
-  def group_ids_lookup(&blk)
-    configure(group_ids_lookup: blk) if blk
-    @config[:group_ids_lookup]
-  end
-
-  # @yield [env] a routine to determine if a request comes from an admin user
+  # @param [Symbol] type the name to use with {#audience}
+  # @yield [env] a routine to determine which IDs of this type a subscriber has
   # @yieldparam [Rack::Request::Env] env the subscriber request environment
-  # @yieldreturn [Boolean] whether or not the request is from an admin user
+  # @yieldreturn [optional, String, Integer, Array<String,Integer>] the subscriber's own ID or IDs
   # @return [void]
-  def is_admin_lookup(&blk)
-    configure(is_admin_lookup: blk) if blk
-    @config[:is_admin_lookup]
+  def define_audience(type, &blk)
+    raise ArgumentError, "define_audience requires a Symbol and a block" if !type.is_a?(Symbol) || !blk
+    raise ArgumentError, "audience #{type.inspect} is already defined" if (audience_lookups.keys + RESERVED_AUDIENCE_TYPES).include?(type)
+
+    configure(audiences: audience_lookups.merge(type => blk))
+  end
+
+  # @param [Symbol] type a name given to {#define_audience}, `:client`, `:everyone` or `:server_only`
+  # @param [String,Integer] id the ID a subscriber must have
+  # @param [Array<String,Integer>] any_of the IDs of which a subscriber must have at least one
+  # @return [MessageBus::Audience] an audience to publish to, or to narrow with `and` and widen with `or`
+  def audience(type, id = nil, any_of: nil)
+    ::MessageBus::Audience.build(type, id, any_of: any_of)
+  end
+
+  # @private
+  def audience_ids(env)
+    audience_lookups.transform_values { |lookup| lookup.call(env) }
   end
 
   # @yield [env, e] a routine to handle exceptions raised when handling a subscriber request
@@ -327,69 +325,46 @@ module MessageBus::Implementation
   #
   # @param [String] channel the name of the channel to which the message should be published
   # @param [JSON] data some data to publish to the channel. Must be an object that can be encoded as JSON
-  # @param [Hash] opts
-  # @option opts [Array<String>] :client_ids (`nil`) the unique client IDs to which the message should be available. If nil, available to all.
-  # @option opts [Array<String,Integer>] :user_ids (`nil`) the user IDs to which the message should be available. If nil, available to all.
-  # @option opts [Array<String,Integer>] :group_ids (`nil`) the group IDs to which the message should be available. If nil, available to all.
-  # @option opts [String] :site_id (`nil`) the site ID to scope the message to; used for hosting multiple
+  # @param [Symbol,MessageBus::Audience] to who should receive the message: an {#audience}, `:everyone` or `:server_only`
+  # @param [String] site_id the site ID to scope the message to; used for hosting multiple
   #   applications or instances of an application against a single message_bus
-  # @option opts [nil,Integer] :max_backlog_age the longest amount of time a message may live in a backlog before being removed, in seconds
-  # @option opts [nil,Integer] :max_backlog_size the largest permitted size (number of messages) for the channel backlog; beyond this capacity, old messages will be dropped
+  # @param [nil,Integer] max_backlog_age the longest amount of time a message may live in a backlog before being removed, in seconds
+  # @param [nil,Integer] max_backlog_size the largest permitted size (number of messages) for the channel backlog; beyond this capacity, old messages will be dropped
   #
   # @return [Integer] the channel-specific ID the message was given
   #
   # @raise [MessageBus::BusDestroyed] if the bus is destroyed
-  # @raise [MessageBus::InvalidMessage] if attempting to put permission restrictions on a globally-published message
-  # @raise [MessageBus::InvalidMessageTarget] if attempting to publish to a empty group of users
-  def publish(channel, data, opts = nil)
+  # @raise [MessageBus::InvalidMessage] if a globally-published message is restricted by a type given to {#define_audience}
+  # @raise [ArgumentError] if `to` is not an audience or uses a type not given to {#define_audience}
+  def publish(channel, data, to:, site_id: nil, max_backlog_age: nil, max_backlog_size: nil, queue_in_memory: true)
+    to = audience(to)
+    unknown_types = to.types - [:client, *audience_lookups.keys]
+    if unknown_types.any?
+      raise ArgumentError,
+            "unknown audience #{unknown_types.map(&:inspect).join(", ")}, " \
+              "define_audience has #{audience_lookups.keys.map(&:inspect).join(", ")}"
+    end
+
+    raise ::MessageBus::InvalidMessage if global?(channel) && (to.types - [:client]).any?
+
     return if @off_disable_publish
 
     @mutex.synchronize do
       raise ::MessageBus::BusDestroyed if @destroyed
     end
 
-    user_ids = nil
-    group_ids = nil
-    client_ids = nil
-
-    site_id = nil
-    if opts
-      user_ids = opts[:user_ids]
-      group_ids = opts[:group_ids]
-      client_ids = opts[:client_ids]
-      site_id = opts[:site_id]
-    end
-
-    if (user_ids || group_ids) && global?(channel)
-      raise ::MessageBus::InvalidMessage
-    end
-
-    if (user_ids == []) || (group_ids == []) || (client_ids == [])
-      raise ::MessageBus::InvalidMessageTarget
-    end
-
     encoded_data = transport_codec.encode({
       "data" => data,
-      "user_ids" => user_ids,
-      "group_ids" => group_ids,
-      "client_ids" => client_ids
+      "to" => to.rule,
+      "group_ids" => UNMATCHABLE_GROUP_IDS
     })
 
-    channel_opts = {}
-
-    if opts
-      if ((age = opts[:max_backlog_age]) || (size = opts[:max_backlog_size]))
-        channel_opts[:max_backlog_size] = size
-        channel_opts[:max_backlog_age] = age
-      end
-
-      if opts.has_key?(:queue_in_memory)
-        channel_opts[:queue_in_memory] = opts[:queue_in_memory]
-      end
-    end
-
     encoded_channel_name = encode_channel_name(channel, site_id)
-    backend_instance.publish(encoded_channel_name, encoded_data, channel_opts)
+    backend_instance.publish(
+      encoded_channel_name,
+      encoded_data,
+      { max_backlog_age:, max_backlog_size:, queue_in_memory: }
+    )
   end
 
   # Subscribe to messages. Each message will be delivered by yielding to the
@@ -627,6 +602,12 @@ module MessageBus::Implementation
   private
 
   ENCODE_SITE_TOKEN = "$|$"
+  UNMATCHABLE_GROUP_IDS = [{}].freeze
+  RESERVED_AUDIENCE_TYPES = %i[client everyone server_only].freeze
+
+  def audience_lookups
+    @config[:audiences] || {}
+  end
 
   # encode channel name to include site
   def encode_channel_name(channel, site_id = nil)
@@ -653,9 +634,7 @@ module MessageBus::Implementation
     msg.site_id = site_id
     parsed = transport_codec.decode(msg.data)
     msg.data = parsed["data"]
-    msg.user_ids = parsed["user_ids"]
-    msg.group_ids = parsed["group_ids"]
-    msg.client_ids = parsed["client_ids"]
+    msg.audience = ::MessageBus::Audience.load(parsed["to"])
   end
 
   def replay_backlog(channel, last_id, site_id)
@@ -751,7 +730,7 @@ module MessageBus::Implementation
     blk = proc do
       if !@destroyed && thread.alive? && keepalive_interval > MIN_KEEPALIVE
         begin
-          publish("/__mb_keepalive__/", Process.pid, user_ids: [-1])
+          publish("/__mb_keepalive__/", Process.pid, to: :server_only)
 
           if (Time.now - (@last_message || Time.now)) > keepalive_interval * 3
             logger.warn "Global messages on #{Process.pid} timed out, message bus is no longer functioning correctly"

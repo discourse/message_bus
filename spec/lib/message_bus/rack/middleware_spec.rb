@@ -61,6 +61,14 @@ describe MessageBus::Rack::Middleware do
       last_response.ok?.must_equal true
     end
 
+    it "publishes to everyone from the broadcast route" do
+      @bus.allow_broadcast = true
+
+      post "/message-bus/broadcast", channel: "/foo", data: "hello"
+
+      @bus.last_message("/foo").audience.must_equal @bus.audience(:everyone)
+    end
+
     it "should respond with a 404 if the client_id is missing" do
       post "/message-bus/?dlp=t", '/foo1' => 0
       last_response.not_found?.must_equal true
@@ -85,7 +93,7 @@ describe MessageBus::Rack::Middleware do
 
       t = Thread.new do
         wait_for(2000) { middleware.in_async? }
-        bus.publish "/foo", "םוֹלשָׁ"
+        bus.publish "/foo", "םוֹלשָׁ", to: :everyone
       end
 
       post "/message-bus/ABC", '/foo' => nil
@@ -176,9 +184,9 @@ describe MessageBus::Rack::Middleware do
 
     # this means we recover from redis reset
     it "should understand that larger than position is the same as -1" do
-      @bus.publish('/foo', 'bar')
-      @bus.publish('/baz', 'test')
-      @bus.publish('/boom', 'bang')
+      @bus.publish('/foo', 'bar', to: :everyone)
+      @bus.publish('/baz', 'test', to: :everyone)
+      @bus.publish('/boom', 'bang', to: :everyone)
 
       post "/message-bus/ABCD",
            '/foo' => 1_000_000,
@@ -198,9 +206,9 @@ describe MessageBus::Rack::Middleware do
       # even if allow chunked
       @bus.chunked_encoding_enabled = true
 
-      @bus.publish('/foo', 'bar')
-      @bus.publish('/baz', 'test')
-      @bus.publish('/boom', 'bang')
+      @bus.publish('/foo', 'bar', to: :everyone)
+      @bus.publish('/baz', 'test', to: :everyone)
+      @bus.publish('/boom', 'bang', to: :everyone)
 
       post "/message-bus/ABCD",
            '/foo' => -1,
@@ -219,8 +227,8 @@ describe MessageBus::Rack::Middleware do
     it "should respond with the data if messages exist in the backlog" do
       id = @bus.last_id('/foo')
 
-      @bus.publish("/foo", "barbs")
-      @bus.publish("/foo", "borbs")
+      @bus.publish("/foo", "barbs", to: :everyone)
+      @bus.publish("/foo", "borbs", to: :everyone)
 
       client_id = "ABCD"
       post "/message-bus/#{client_id}",
@@ -237,8 +245,8 @@ describe MessageBus::Rack::Middleware do
       id = @bus.last_id('/foo')
 
       client_id = "aBc123"
-      @bus.publish("/foo", "msg1", client_ids: [client_id])
-      @bus.publish("/foo", "msg2", client_ids: ["not_me#{client_id}"])
+      @bus.publish("/foo", "msg1", to: MessageBus.audience(:client, client_id))
+      @bus.publish("/foo", "msg2", to: MessageBus.audience(:client, "not_me#{client_id}"))
 
       post "/message-bus/#{client_id}",
            '/foo' => id
@@ -253,8 +261,8 @@ describe MessageBus::Rack::Middleware do
       id = @bus.last_id('/foo')
 
       client_id = "aBc123"
-      @bus.publish("/foo", "msg1", client_ids: [client_id])
-      @bus.publish("/foo", "msg2", client_ids: ["not_me#{client_id}"])
+      @bus.publish("/foo", "msg1", to: MessageBus.audience(:client, client_id))
+      @bus.publish("/foo", "msg2", to: MessageBus.audience(:client, "not_me#{client_id}"))
 
       post "/message-bus/#{client_id}/path/not/needed",
            '/foo' => id
@@ -272,7 +280,7 @@ describe MessageBus::Rack::Middleware do
       end
 
       # published on channel 1
-      msg = @bus.publish("/foo", "test")
+      msg = @bus.publish("/foo", "test", to: :everyone)
 
       # subscribed on channel 2
       post "/message-bus/ABCD",
@@ -288,7 +296,7 @@ describe MessageBus::Rack::Middleware do
         (seq += 1).to_s
       end
 
-      msg = @bus.publish("/global/foo", "test")
+      msg = @bus.publish("/global/foo", "test", to: :everyone)
 
       post "/message-bus/ABCD",
            '/global/foo' => (msg - 1)
@@ -298,7 +306,7 @@ describe MessageBus::Rack::Middleware do
     end
 
     it "should not get consumed messages" do
-      @bus.publish("/foo", "barbs")
+      @bus.publish("/foo", "barbs", to: :everyone)
       id = @bus.last_id('/foo')
 
       client_id = "ABCD"
@@ -309,65 +317,28 @@ describe MessageBus::Rack::Middleware do
       parsed.length.must_equal 0
     end
 
-    it "should filter by user correctly" do
-      id = @bus.publish("/foo", "test", user_ids: [1])
-      @bus.user_id_lookup do |_env|
-        0
+    it "should filter by the IDs from define_audience" do
+      audience_ids = {}
+      @bus.define_audience(:account) { |_env| audience_ids[:account] }
+      @bus.define_audience(:role) { |_env| audience_ids[:role] }
+      id = @bus.publish("/foo", "account", to: MessageBus.audience(:account, 1))
+      @bus.publish("/foo", "role", to: MessageBus.audience(:role, any_of: [3, 4]))
+
+      received = lambda do |ids|
+        audience_ids = ids
+        post "/message-bus/ABCD", '/foo' => id - 1
+        JSON.parse(last_response.body).select { |m| m["channel"] == "/foo" }.map { |m| m["data"] }
       end
 
-      client_id = "ABCD"
-      post "/message-bus/#{client_id}",
-           '/foo' => id - 1
-
-      parsed = JSON.parse(last_response.body)
-      parsed.length.must_equal 1
-
-      message = parsed.first
-
-      message["channel"].must_equal "/__status"
-      message["data"].must_equal("/foo" => 1)
-
-      @bus.user_id_lookup do |_env|
-        1
-      end
-
-      post "/message-bus/#{client_id}",
-           '/foo' => id - 1
-
-      parsed = JSON.parse(last_response.body)
-      parsed.length.must_equal 1
-    end
-
-    it "should filter by group correctly" do
-      id = @bus.publish("/foo", "test", group_ids: [3, 4, 5])
-      @bus.group_ids_lookup do |_env|
-        [0, 1, 2]
-      end
-
-      client_id = "ABCD"
-      post "/message-bus/#{client_id}",
-           '/foo' => id - 1
-
-      parsed = JSON.parse(last_response.body)
-      message = parsed.first
-
-      message["channel"].must_equal "/__status"
-      message["data"].must_equal("/foo" => 1)
-
-      @bus.group_ids_lookup do |_env|
-        [1, 7, 4, 100]
-      end
-
-      post "/message-bus/#{client_id}",
-           '/foo' => id - 1
-
-      parsed = JSON.parse(last_response.body)
-      parsed.length.must_equal 1
+      received.call({}).must_equal []
+      received.call({ account: 2, role: [5] }).must_equal []
+      received.call({ account: 1, role: [] }).must_equal ["account"]
+      received.call({ account: 2, role: [1, 4] }).must_equal ["role"]
     end
 
     it "can decode a JSON encoded request" do
       id = @bus.last_id('/foo')
-      @bus.publish("/foo", json: true)
+      @bus.publish("/foo", { json: true }, to: :everyone)
       post("/message-bus/1234",
            JSON.generate('/foo' => id),
            "CONTENT_TYPE" => "application/json")
@@ -387,7 +358,7 @@ describe MessageBus::Rack::Middleware do
           end
         end
 
-        @bus.group_ids_lookup do |_env|
+        @bus.define_audience(:user) do |_env|
           raise ArgumentError
         end
 
@@ -427,8 +398,8 @@ describe MessageBus::Rack::Middleware do
 
       it "should respect messagebus.channels in the environment to force channels" do
         @message_bus_middleware = @async_middleware.app.app
-        foo_id = @bus.publish("/foo", "testfoo")
-        bar_id = @bus.publish("/bar", "testbar")
+        foo_id = @bus.publish("/foo", "testfoo", to: :everyone)
+        bar_id = @bus.publish("/bar", "testbar", to: :everyone)
 
         post "/message-bus/ABCD",
              '/foo' => foo_id - 1

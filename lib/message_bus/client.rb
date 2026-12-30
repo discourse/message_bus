@@ -5,10 +5,8 @@
 class MessageBus::Client
   # @return [String] the unique ID provided by the client
   attr_accessor :client_id
-  # @return [String,Integer] the user ID the client was authenticated for
-  attr_accessor :user_id
-  # @return [Array<String,Integer>] the group IDs the authenticated client is a member of
-  attr_accessor :group_ids
+  # @return [Hash<Symbol => String,Integer,Array>] the IDs given to the client by the application
+  attr_accessor :audience_ids
   # @return [Time] the time at which the client connected
   attr_accessor :connect_time
   # @return [String] the site ID the client was authenticated for; used for hosting multiple
@@ -29,16 +27,14 @@ class MessageBus::Client
 
   # @param [Hash] opts
   # @option opts [String] :client_id the unique ID provided by the client
-  # @option opts [String,Integer] :user_id (`nil`) the user ID the client was authenticated for
-  # @option opts [Array<String,Integer>] :group_ids (`[]`) the group IDs the authenticated client is a member of
+  # @option opts [Hash<Symbol => String,Integer,Array>] :audience_ids (`{}`) the IDs given to the client by the application
   # @option opts [String] :site_id (`nil`) the site ID the client was authenticated for; used for hosting multiple
   #   applications or instances of an application against a single message_bus
   # @option opts [#to_i] :seq (`0`) the connection sequence number the client provided when connecting
   # @option opts [MessageBus::Instance] :message_bus (`MessageBus`) a specific instance of message_bus
   def initialize(opts)
     self.client_id = opts[:client_id]
-    self.user_id = opts[:user_id]
-    self.group_ids = opts[:group_ids] || []
+    self.audience_ids = opts[:audience_ids] || {}
     self.site_id = opts[:site_id]
     self.seq = opts[:seq].to_i
     self.connect_time = Time.now
@@ -131,25 +127,7 @@ class MessageBus::Client
   # @return [Boolean] whether or not the client has permission to receive the
   #   passed message
   def allowed?(msg)
-    client_allowed = !msg.client_ids || msg.client_ids.length == 0 || msg.client_ids.include?(self.client_id)
-
-    user_allowed = false
-    group_allowed = false
-
-    has_users = msg.user_ids && msg.user_ids.length > 0
-    has_groups = msg.group_ids && msg.group_ids.length > 0
-
-    if has_users
-      user_allowed = msg.user_ids.include?(self.user_id)
-    end
-
-    if has_groups
-      group_allowed = msg.group_ids.intersect?(self.group_ids || [])
-    end
-
-    has_permission = client_allowed && (user_allowed || group_allowed || (!has_users && !has_groups))
-
-    return has_permission if !has_permission
+    return false if !msg.audience.include?(**audience_ids, client: client_id)
 
     filters_allowed = true
 
@@ -253,7 +231,7 @@ class MessageBus::Client
   end
 
   def write_chunk(data)
-    @bus.logger.debug "Delivering messages #{data} to client #{client_id} for user #{user_id} (chunked)"
+    @bus.logger.debug "Delivering messages #{data} to client #{client_id} (chunked)"
     if @io && !@wrote_headers
       write_headers
       @io.write(CHUNKED_ENCODING)
@@ -282,7 +260,7 @@ class MessageBus::Client
   end
 
   def write_and_close(data)
-    @bus.logger.debug "Delivering messages #{data} to client #{client_id} for user #{user_id}"
+    @bus.logger.debug "Delivering messages #{data} to client #{client_id}"
     if @io
       write_headers
       @io.write(CONTENT_LENGTH)
