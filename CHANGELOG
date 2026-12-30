@@ -1,3 +1,17 @@
+30-12-2026
+
+- Version 6.0.0
+
+  - BREAKING: `publish` requires `to:`. The `user_ids:`, `group_ids:` and `client_ids:` options were removed. See "Upgrading to 6.0.0" in the README
+  - BREAKING: Replace `user_id_lookup` and `group_ids_lookup` with `define_audience`, where the application names the audiences it publishes to. Remove `is_admin_lookup`, which was never used
+  - BREAKING: `MessageBus::Client` exposes `identity` instead of `user_id` and `group_ids`
+  - BREAKING: `MessageBus::Message` exposes `audience` instead of `user_ids`, `group_ids` and `client_ids`
+  - BREAKING: Remove `MessageBus::InvalidMessageTarget`. An audience without IDs matches nobody
+  - BREAKING: Messages published by an older version are not delivered to clients, and older versions do not deliver messages published by 6.0.0 to clients. Ruby subscribers receive both
+  - FEATURE: `MessageBus.audience` builds audiences that combine with `and` and `or`
+  - FEATURE: `to: :server_only` publishes to Ruby subscribers without exposing the message to clients
+  - FIX: `max_backlog_size` was ignored when `max_backlog_age` was also given
+
 19-11-2026
 
 - Version 5.1.0

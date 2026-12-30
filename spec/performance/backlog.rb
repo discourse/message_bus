@@ -25,7 +25,7 @@ run_benchmark = lambda do |bm, backend|
 
   100.times do |i|
     channel_names.each do |ch|
-      bus.publish(ch, { message_number_is: i })
+      bus.publish(ch, { message_number_is: i }, to: :everyone)
     end
   end
 

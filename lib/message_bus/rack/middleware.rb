@@ -97,15 +97,14 @@ class MessageBus::Rack::Middleware
       return [200, headers, ["OK"]]
     end
 
-    user_id = @bus.user_id_lookup.call(env) if @bus.user_id_lookup
-    group_ids = @bus.group_ids_lookup.call(env) if @bus.group_ids_lookup
+    identity = @bus.client_identity(env)
     site_id = @bus.site_id_lookup.call(env) if @bus.site_id_lookup
 
     # close db connection as early as possible
     close_db_connection!
 
     client = MessageBus::Client.new(message_bus: @bus, client_id: client_id,
-                                    user_id: user_id, site_id: site_id, group_ids: group_ids)
+                                    identity: identity, site_id: site_id)
 
     if channels = env['message_bus.channels']
       if seq = env['message_bus.seq']
@@ -141,7 +140,7 @@ class MessageBus::Rack::Middleware
 
     if backlog.length > 0 && !allow_chunked
       client.close
-      @bus.logger.debug "Delivering backlog #{backlog} to client #{client_id} for user #{user_id}"
+      @bus.logger.debug "Delivering backlog #{backlog} to client #{client_id}"
       [200, headers, [self.class.backlog_to_json(backlog)]]
     elsif long_polling && env['rack.hijack'] && @bus.rack_hijack_enabled?
       io = env['rack.hijack'].call

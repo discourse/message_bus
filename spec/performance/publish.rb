@@ -19,7 +19,7 @@ benchmark_publication_only = lambda do |bm, backend|
   bus.configure(test_config_for_backend(backend))
 
   bm.report("#{backend} - publication only") do
-    iterations.times { bus.publish(channel, "Hello world") }
+    iterations.times { bus.publish(channel, "Hello world", to: :everyone) }
   end
 
   bus.reset!
@@ -42,7 +42,7 @@ benchmark_subscription_no_trimming = lambda do |bm, backend|
   end
 
   bm.report(test_title) do
-    iterations.times { bus.publish(channel, "Hello world") }
+    iterations.times { bus.publish(channel, "Hello world", to: :everyone) }
     wait_for(60000) { messages_received == iterations }
   end
 
@@ -68,7 +68,7 @@ benchmark_subscription_with_trimming = lambda do |bm, backend|
   end
 
   bm.report(test_title) do
-    iterations.times { bus.publish(channel, "Hello world") }
+    iterations.times { bus.publish(channel, "Hello world", to: :everyone) }
     wait_for(60000) { messages_received == iterations }
   end
 
@@ -95,7 +95,7 @@ benchmark_subscription_with_trimming_and_clear_every = lambda do |bm, backend|
   end
 
   bm.report(test_title) do
-    iterations.times { bus.publish(channel, "Hello world") }
+    iterations.times { bus.publish(channel, "Hello world", to: :everyone) }
     wait_for(60000) { messages_received == iterations }
   end
 

@@ -80,7 +80,7 @@ module MessageBus
         message[:app_version] = @app_version if @app_version
 
         @message_bus.publish(CHANNEL_NAME, message,
-          user_ids: [-1],
+          to: :server_only,
           queue_in_memory: @publish_queue_in_memory
         )
       end

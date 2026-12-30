@@ -40,7 +40,7 @@ describe MessageBus::ConnectionManager do
   before do
     @bus = MessageBus
     @manager = MessageBus::ConnectionManager.new(@bus)
-    @client = MessageBus::Client.new(client_id: "xyz", user_id: 1, site_id: 10)
+    @client = MessageBus::Client.new(client_id: "xyz", identity: { user: 1 }, site_id: 10)
     @resp = FakeAsync.new
     @client.async_response = @resp
     @client.subscribe('test', -1)
@@ -50,6 +50,7 @@ describe MessageBus::ConnectionManager do
 
   it "should cancel the timer after its responds" do
     m = MessageBus::Message.new(1, 1, "test", "data")
+    m.audience = MessageBus.audience(:everyone)
     m.site_id = 10
     @manager.notify_clients(m)
     @client.cleanup_timer.cancelled.must_equal true
@@ -61,6 +62,7 @@ describe MessageBus::ConnectionManager do
 
   it "should not notify clients on incorrect site" do
     m = MessageBus::Message.new(1, 1, "test", "data")
+    m.audience = MessageBus.audience(:everyone)
     m.site_id = 9
     @manager.notify_clients(m)
     assert_nil @resp.sent
@@ -68,6 +70,7 @@ describe MessageBus::ConnectionManager do
 
   it "should notify clients on the correct site" do
     m = MessageBus::Message.new(1, 1, "test", "data")
+    m.audience = MessageBus.audience(:everyone)
     m.site_id = 10
     @manager.notify_clients(m)
     @resp.sent.wont_equal nil
@@ -75,7 +78,7 @@ describe MessageBus::ConnectionManager do
 
   it "should strip site id and user id from the payload delivered" do
     m = MessageBus::Message.new(1, 1, "test", "data")
-    m.user_ids = [1]
+    m.audience = MessageBus.audience(:user, 1)
     m.site_id = 10
     @manager.notify_clients(m)
     parsed = JSON.parse(@resp.sent)
@@ -85,18 +88,18 @@ describe MessageBus::ConnectionManager do
 
   it "should not deliver unselected" do
     m = MessageBus::Message.new(1, 1, "test", "data")
-    m.user_ids = [5]
+    m.audience = MessageBus.audience(:user, 5)
     m.site_id = 10
     @manager.notify_clients(m)
     assert_nil @resp.sent
   end
 
   it "should prune empty channel and site_id entries from subscriptions after removing clients" do
-    client1 = MessageBus::Client.new(client_id: "abc", user_id: 1, site_id: 20)
+    client1 = MessageBus::Client.new(client_id: "abc", identity: { user: 1 }, site_id: 20)
     client1.subscribe('test', -1)
     @manager.add_client(client1)
 
-    client2 = MessageBus::Client.new(client_id: "def", user_id: 2, site_id: 20)
+    client2 = MessageBus::Client.new(client_id: "def", identity: { user: 2 }, site_id: 20)
     client2.subscribe('test', -1)
     @manager.add_client(client2)
 

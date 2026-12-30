@@ -10,7 +10,7 @@ run ->(env) do
     payload = { hello: "world" }
 
     ["/test", "/test2"].each do |channel|
-      MessageBus.publish(channel, payload)
+      MessageBus.publish(channel, payload, to: :everyone)
     end
   end
 

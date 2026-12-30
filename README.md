@@ -47,7 +47,7 @@ $ gem install message_bus
 Server to Server messaging
 
 ```ruby
-message_id = MessageBus.publish "/channel", "message"
+message_id = MessageBus.publish "/channel", "message", to: :everyone
 
 # in another process / spot
 
@@ -76,58 +76,64 @@ MessageBus.backlog "/channel", id
 
 ### Targeted messages
 
-Messages can be targeted to particular clients by supplying the `client_ids` option when publishing a message.
+Every message says who it is for with `to`, which is required.
 
 ```ruby
-MessageBus.publish "/channel", "hello", client_ids: ["XXX", "YYY"] # (using MessageBus.clientId)
+MessageBus.publish "/channel", "hello", to: :everyone
+MessageBus.publish "/channel", "hello", to: :server_only # Ruby subscribers, no browsers
+MessageBus.publish "/channel", "hello", to: MessageBus.audience(:client, "XXX") # (using MessageBus.clientId)
 ```
 
-By configuring the `user_id_lookup` and `group_ids_lookup` options with a Proc or Lambda which will be called with a [Rack specification environment](https://github.com/rack/rack/blob/master/SPEC.rdoc#the-environment-), messages can be targeted to particular clients users or groups by supplying either the `user_ids` or `group_ids` options when publishing a message.
+To target anything else, define the audience in your application. The block receives a [Rack specification environment](https://github.com/rack/rack/blob/master/SPEC.rdoc#the-environment-) each time a client polls, and returns the ID or IDs that the client has. An audience can have any name.
 
 ```ruby
-MessageBus.configure(user_id_lookup: proc do |env|
-  # this lookup occurs on JS-client polling, so that server can retrieve backlog
-  # for the client considering/matching/filtering user_ids set on published messages
-  # if user_id is not set on publish time, any user_id returned here will receive the message
-  # return the user id here
-end)
+MessageBus.define_audience(:account) { |env| account_id(env) }
+MessageBus.define_audience(:role) { |env| role_ids(env) }
 
-# Target user_ids when publishing a message
-MessageBus.publish "/channel", "hello", user_ids: [1, 2, 3]
-
-MessageBus.configure(group_ids_lookup: proc do |env|
-  # return the group ids the user belongs to
-  # can be nil or []
-end)
-
-# Target group_ids when publishing a message
-MessageBus.publish "/channel", "hello", group_ids: [1, 2, 3]
-
-# example of MessageBus to set user_ids from an initializer in Rails and Devise:
-# config/initializers/message_bus.rb
-MessageBus.user_id_lookup do |env|
-  req = Rack::Request.new(env)
-
-  if req.session && req.session["warden.user.user.key"] && req.session["warden.user.user.key"][0][0]
-    user = User.find(req.session["warden.user.user.key"][0][0])
-    user.id
-  end
-end
+MessageBus.publish "/channel", "hello", to: MessageBus.audience(:account, 7)
+MessageBus.publish "/channel", "hello", to: MessageBus.audience(:role, any_of: [2, 42])
 ```
 
-If both `user_ids` and `group_ids` options are supplied when publishing a message, the message will be targeted at clients with lookup return values that matches on either the `user_ids` **or** the `group_ids` options.
+Publishing to an audience that was not defined raises an `ArgumentError`.
+
+Use `and` to narrow an audience and `or` to widen it. They take the same arguments as `MessageBus.audience`, or another audience, and apply from left to right. Do not use Ruby's own `&&`, `||`, `and` and `or`: they silently return only one of the audiences.
 
 ```ruby
-MessageBus.publish "/channel", "hello", user_ids: [1, 2, 3], group_ids: [1, 2, 3]
+editors = MessageBus.audience(:role, 2)
+readers = MessageBus.audience(:account, any_of: [7, 9]).or(:role, 42)
+
+MessageBus.publish "/channel", "hello", to: MessageBus.audience(:account, 7).and(:client, "XXX")
+MessageBus.publish "/channel", "hello", to: readers.and(editors)
 ```
 
-If the `client_ids` option is supplied with either the `user_ids` or `group_ids` options when publishing a message, the `client_ids` option will be applied unconditionally and messages will be filtered further using `user_id` or `group_id` clauses.
+An empty list of IDs matches nobody and `nil` raises an `ArgumentError`. A client chooses its own client ID, so combine it with an ID from your application when the message is private.
+
+An audience also answers whether someone is included, so an application can apply one rule to both its requests and its messages.
 
 ```ruby
-MessageBus.publish "/channel", "hello", client_ids: ["XXX", "YYY"], user_ids: [1, 2, 3], group_ids: [1, 2, 3]
+readers.and(editors).include?(account: 5, role: [2]) # => false
+readers.and(editors).include?(account: 7, role: [2]) # => true
 ```
 
-Passing `nil` or `[]` to either `client_ids`, `user_ids` or `group_ids` is equivalent to allowing all values on each option.
+#### Upgrading to 6.0.0
+
+Replace `user_id_lookup` and `group_ids_lookup` with `define_audience`:
+
+```ruby
+MessageBus.define_audience(:user) { |env| user_id(env) }
+MessageBus.define_audience(:group) { |env| group_ids(env) }
+```
+
+| Before | After |
+| --- | --- |
+| `user_ids: ids` | `to: MessageBus.audience(:user, any_of: ids)` |
+| `group_ids: ids` | `to: MessageBus.audience(:group, any_of: ids)` |
+| `client_ids: ids` | `to: MessageBus.audience(:client, any_of: ids)` |
+| `user_ids: users, group_ids: groups` | `to: MessageBus.audience(:user, any_of: users).or(:group, any_of: groups)` |
+| `client_ids: clients, user_ids: users` | `to: MessageBus.audience(:client, any_of: clients).and(:user, any_of: users)` |
+| None of them | `to: :everyone` or `to: :server_only` |
+
+Check every call in the last row by hand, because some may have been missing their recipients by mistake.
 
 ### Filtering Client Messages
 
@@ -140,7 +146,7 @@ MessageBus.register_client_message_filter('/test') do |message|
   (Time.now.to_i - message.data[:published_at]) <= 20
 end
 
-MessageBus.publish('/test/5', { data: "somedata", published_at: Time.now.to_i })
+MessageBus.publish('/test/5', { data: "somedata", published_at: Time.now.to_i }, to: :everyone)
 ```
 
 ### Error handling
@@ -222,15 +228,15 @@ MessageBus.configure(site_id_lookup: proc do
 end)
 
 # you may post messages just to this site
-MessageBus.publish "/channel", "some message"
+MessageBus.publish "/channel", "some message", to: :everyone
 
 # you can also choose to pass the `:site_id`.
 # This takes precedence over whatever `site_id_lookup`
 # returns
-MessageBus.publish "/channel", "some message", site_id: "site-id"
+MessageBus.publish "/channel", "some message", to: :everyone, site_id: "site-id"
 
 # you may publish messages to ALL sites using the /global/ prefix
-MessageBus.publish "/global/channel", "will go to all sites"
+MessageBus.publish "/global/channel", "will go to all sites", to: :everyone
 ```
 
 ### Client support

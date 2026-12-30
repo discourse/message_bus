@@ -22,7 +22,7 @@ describe BACKEND_CLASS do
       if msg.data == "done"
         bus.global_unsubscribe
       else
-        bus.publish("/response", "#{msg.data}-#{Process.pid}")
+        bus.publish("/response", "#{msg.data}-#{Process.pid}", to: :everyone)
       end
     end
   ensure
@@ -64,13 +64,13 @@ describe BACKEND_CLASS do
           end
         end
 
-        10.times { |i| bus.publish("/echo", "0#{i}") }
+        10.times { |i| bus.publish("/echo", "0#{i}", to: :everyone) }
 
         wait_for(2000) do
           expected_responses.empty?
         end
 
-        bus.publish("/echo", "done")
+        bus.publish("/echo", "done", to: :everyone)
         bus.global_unsubscribe
         t.join
 
